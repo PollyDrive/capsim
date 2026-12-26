@@ -1,14 +1,17 @@
 """Веб-приложение живой ленты."""
 
 import asyncio
+import base64
+import hashlib
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Dict, List
-from urllib.parse import urlparse
+from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 
+from .auth import Gate, SafeHeaders, same_site
 from .world import World
 
 STATIC = Path(__file__).parent / "static"
@@ -16,18 +19,35 @@ SCRIPTS = ("stage", "city")
 SEND_PERIOD_SEC = 0.1
 
 
-def create_app(world: World) -> FastAPI:
+def _inline_scripts() -> List[str]:
+    """Отпечатки скриптов внутри страницы: остальные браузер не запустит."""
+    page = (STATIC / "index.html").read_text(encoding="utf-8")
+    return [f"'sha256-{base64.b64encode(hashlib.sha256(code.encode()).digest()).decode()}'"
+            for code in re.findall(r"<script>(.*?)</script>", page, re.S)]
+
+
+def create_app(world: World, password_hash: Optional[str] = None) -> FastAPI:
+    """
+    Args:
+        password_hash: Хэш пароля для входа; без него страница открыта всем, кто до неё дотянется
+    """
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         await world.start()
         yield
         await world.stop()
 
-    app = FastAPI(title="CAPSIM Live", lifespan=lifespan)
+    app = FastAPI(title="CAPSIM Live", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    if password_hash:
+        app.add_middleware(Gate, password_hash=password_hash)
+    app.add_middleware(SafeHeaders, script_hashes=_inline_scripts)
 
     @app.get("/")
-    async def index() -> FileResponse:
-        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+    async def index() -> HTMLResponse:
+        page = (STATIC / "index.html").read_text(encoding="utf-8")
+        if password_hash:
+            page = page.replace("<body>", "<body data-locked>", 1)  # странице есть откуда выйти
+        return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
 
     @app.get("/{name}.js")
     async def script(name: str) -> FileResponse:
@@ -48,9 +68,7 @@ def create_app(world: World) -> FastAPI:
 
     @app.websocket("/ws")
     async def feed(socket: WebSocket) -> None:
-        # Чужая страница в том же браузере не должна управлять миром
-        origin = socket.headers.get("origin")
-        if origin and urlparse(origin).netloc != socket.headers.get("host"):
+        if not same_site(socket):
             await socket.close(code=1008)
             return
 
@@ -62,7 +80,7 @@ def create_app(world: World) -> FastAPI:
                 await _control(world, await socket.receive_json())
         except WebSocketDisconnect:
             pass
-        except ValueError:
+        except (ValueError, TypeError, KeyError, AttributeError):  # не то, что шлёт наша страница
             await socket.close(code=1008)
         finally:
             world.leave(viewer)
