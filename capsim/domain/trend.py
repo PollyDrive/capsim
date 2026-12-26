@@ -126,7 +126,7 @@ class Trend:
     def create_from_action(
         cls,
         topic: str,
-        originator_id: UUID,
+        originator_id: Optional[UUID],
         simulation_id: UUID,
         base_virality: float,
         coverage_level: str = CoverageLevel.LOW.value,
@@ -138,7 +138,7 @@ class Trend:
         
         Args:
             topic: Тема тренда
-            originator_id: ID агента-автора
+            originator_id: ID агента-автора; None, если пишет город
             simulation_id: ID симуляции
             base_virality: Базовая виральность
             coverage_level: Уровень охвата

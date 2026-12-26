@@ -2,18 +2,21 @@
 SimulationEngine - центральный координатор дискретно-событийной симуляции CAPSIM.
 """
 
-from typing import List, Dict, Optional, Any, TYPE_CHECKING
+from typing import Awaitable, Callable, List, Dict, Optional, Any, TYPE_CHECKING
 from uuid import UUID
 import heapq
 import asyncio
 import os
 import json
 import logging
+import math
+import random
 import time
 from datetime import datetime, timedelta
 from dataclasses import dataclass, field
 
 from ..domain.person import Person
+from ..common.mechanics import MECHANICS, headcount
 from ..domain.trend import Trend
 from ..domain.events import (
     BaseEvent, EventPriority, PublishPostAction, PurchaseAction, SelfDevAction,
@@ -22,9 +25,11 @@ from ..domain.events import (
 )
 from ..common.clock import Clock, create_clock
 from ..common.settings import settings
+from .journal import Journal
 
 if TYPE_CHECKING:
     from ..db.repositories import DatabaseRepository
+    from ..domain.world_events import Condition
 
 logger = logging.getLogger(__name__)
 
@@ -45,10 +50,10 @@ class PriorityEvent:
     event: BaseEvent
     
     def __lt__(self, other):
-        """Priority comparison for heapq (priority first)."""
-        if self.priority != other.priority:
-            return self.priority < other.priority
-        return self.timestamp < other.timestamp
+        """Сначала раньше по времени; при равенстве важнее тот, у кого приоритет выше."""
+        if self.timestamp != other.timestamp:
+            return self.timestamp < other.timestamp
+        return self.priority > other.priority
 
 
 class SimulationEngine:
@@ -62,8 +67,27 @@ class SimulationEngine:
     - Batch-commit операциями
     """
     
-    def __init__(self, db_repo: "DatabaseRepository", clock: Clock = None):
+    def __init__(
+        self,
+        db_repo: "DatabaseRepository",
+        clock: Clock = None,
+        journal: Optional[Journal] = None,
+        pacer: Optional[Callable[[float], Awaitable[Optional[float]]]] = None,
+    ):
+        # Полная запись событий; без журнала движок работает как раньше
+        self.journal = journal
+        # Ждёт заданное число минут симуляции: так пульт управляет паузой и скоростью.
+        # Может вернуться раньше из-за вмешательства и тогда сообщает, сколько минут прошло
+        self.pacer = pacer
+
+        # Погода, законы и новости, которые сейчас действуют на мир
+        self.conditions: Dict[str, "Condition"] = {}
+        # События, пришедшие извне: сработают немедленно
+        self.interventions: List[BaseEvent] = []
+
         self.agents: List[Person] = []
+        self._agents_by_id: Dict[str, Person] = {}
+        self._indexed_agents: Optional[List[Person]] = None
         self.current_time: float = 0.0  # simulation time in minutes
         self.event_queue: List[PriorityEvent] = []
         self.active_trends: Dict[str, Trend] = {}
@@ -238,6 +262,10 @@ class SimulationEngine:
                     'date_of_birth': p.date_of_birth,
                     'financial_capability': p.financial_capability,
                     'trend_receptivity': p.trend_receptivity,
+                    # Норма берётся из persons: история могла закончиться на «выгорании»
+                    'baseline_receptivity': p.trend_receptivity,
+                    'baseline_finance': p.financial_capability,
+                    'baseline_status': p.social_status,
                     'social_status': p.social_status,
                     'energy_level': p.energy_level,
                     'time_budget': float(p.time_budget),
@@ -330,36 +358,11 @@ class SimulationEngine:
                         
                         # self.agents уже содержит нужное число; пропускаем создание
                     else:
-                        # СТРОГОЕ РАСПРЕДЕЛЕНИЕ ПРОФЕССИЙ согласно ТЗ (таблица распределения)
-                        profession_distribution_tz = [
-                            ("Teacher", 0.08),        # 8%
-                            ("ShopClerk", 0.18),      # 18%
-                            ("Developer", 0.08),      # 8%
-                            ("Unemployed", 0.09),     # 9%
-                            ("Businessman", 0.11),    # 11%
-                            ("Artist", 0.08),         # 8%
-                            ("Worker", 0.15),         # 15%
-                            ("Blogger", 0.10),        # 10%
-                            ("SpiritualMentor", 0.05), # 5%
-                            ("Philosopher", 0.03),    # 3%
-                            ("Politician", 0.01),     # 1%
-                            ("Doctor", 0.04),         # 4%
-                        ]
-                        
-                        # Вычисляем точное количество агентов по профессиям
-                        profession_counts = []
-                        total_assigned = 0
-                        
-                        for profession, percentage in profession_distribution_tz:
-                            count = int(agents_to_create_count * percentage)
-                            profession_counts.append((profession, count))
-                            total_assigned += count
-                        
-                        # Добавляем оставшихся агентов к самой популярной профессии (Teacher)
-                        if total_assigned < agents_to_create_count:
-                            remaining = agents_to_create_count - total_assigned
-                            profession_counts[0] = ("Teacher", profession_counts[0][1] + remaining)
-                        
+                        # Доли профессий задаёт config/mechanics.yaml
+                        profession_counts = list(
+                            headcount(agents_to_create_count, self.profession_attr_ranges).items()
+                        )
+
                         agents_to_create = []
                         for profession, count in profession_counts:
                             for _ in range(count):
@@ -433,6 +436,9 @@ class SimulationEngine:
         
         # Запланировать системные события
         self._schedule_system_events()
+
+        if self.journal:
+            self.journal.start(self.simulation_id, self.end_time, self.agents)
         
         logger.info(json.dumps({
             "event": "simulation_initialized",
@@ -456,47 +462,21 @@ class SimulationEngine:
             "end_time": self.end_time,
         }, default=str))
 
-        # Планируем события на каждый день симуляции
-        for day in range(int(self.end_time // 1440) + 1):
-            day_start_time = day * 1440.0
+        # t=0 соответствует 08:00 (см. time_utils), поэтому полночь наступает на 960-й минуте.
+        # Каждое событие само планирует следующее, здесь нужен только первый запуск.
+        midnight = 960.0
+        first_events = [
+            EnergyRecoveryEvent(EnergyRecoveryEvent.INTERVAL_MIN),
+            SaveDailyTrendEvent(midnight - 60.0),    # 23:00
+            NightCycleEvent(midnight),               # 00:00
+            NightRecoveryEvent(midnight + 1.0),      # считает доход по actions_today, поэтому до сброса
+            DailyResetEvent(midnight + 2.0),
+            MorningRecoveryEvent(1440.0),            # 08:00 следующего дня
+        ]
+        for event in first_events:
+            if event.timestamp < self.end_time:
+                self.add_event(event, event.priority, event.timestamp)
 
-            # 00:00 - NightCycleEvent (кроме первого дня, т.к. он уже идет)
-            if day > 0:
-                night_event_time = day_start_time
-                if night_event_time < self.end_time:
-                    self.add_event(NightCycleEvent(night_event_time), EventPriority.SYSTEM, night_event_time)
-                    
-                    # v2.0: Добавляем NightRecoveryEvent сразу после NightCycleEvent
-                    night_recovery_time = day_start_time + 1.0  # Через 1 минуту после полуночи
-                    if night_recovery_time < self.end_time:
-                        self.add_event(NightRecoveryEvent(night_recovery_time), EventPriority.SYSTEM, night_recovery_time)
-
-            # 08:00 - MorningRecoveryEvent (оставляем для совместимости)
-            morning_event_time = day_start_time + 8 * 60
-            if morning_event_time < self.end_time:
-                self.add_event(MorningRecoveryEvent(morning_event_time), EventPriority.SYSTEM, morning_event_time)
-
-            # Добавляем EnergyRecoveryEvent каждые 3 минуты для коротких симуляций
-            # ИСПРАВЛЕНИЕ: Планируем только события в будущем относительно текущего времени
-            # И только если день еще не начался (day_start_time > self.current_time)
-            if day_start_time > self.current_time:
-                for minute in range(0, min(1440, int(self.end_time - day_start_time)), 20):
-                    energy_event_time = day_start_time + minute
-                    # Планируем только события в будущем и в пределах времени симуляции
-                    if energy_event_time < self.end_time:
-                        from capsim.domain.events import EnergyRecoveryEvent
-                        self.add_event(EnergyRecoveryEvent(energy_event_time), EventPriority.ENERGY_RECOVERY, energy_event_time)
-
-            # 23:00 - SaveDailyTrendEvent
-            save_event_time = day_start_time + 23 * 60
-            if save_event_time < self.end_time:
-                self.add_event(SaveDailyTrendEvent(save_event_time), EventPriority.SYSTEM, save_event_time)
-
-            # 24:00 (00:00 следующего дня) - DailyResetEvent
-            reset_event_time = day_start_time + 24 * 60
-            if reset_event_time < self.end_time:
-                self.add_event(DailyResetEvent(reset_event_time), EventPriority.SYSTEM, reset_event_time)
-        
     async def run_simulation(self) -> None:
         """
         Запускает главный цикл симуляции.
@@ -612,7 +592,19 @@ class SimulationEngine:
 
                 # --- ИСПРАВЛЕНИЕ ЛОГИКИ СКОРОСТИ ---
                 # Делаем паузы только в realtime режиме или при медленной симуляции (speed < 10x)
-                if settings.ENABLE_REALTIME or settings.SIM_SPEED_FACTOR < 10.0:
+                if self.pacer:
+                    waited = await self.pacer(event_timestamp - self.current_time)
+                    if self.interventions:
+                        # Время стоит там, где вмешались; прерванное событие ждёт дальше
+                        heapq.heappush(self.event_queue, priority_event)
+                        if waited is not None:
+                            self.current_time = min(event_timestamp, self.current_time + waited)
+                        await self._process_interventions()
+                        continue
+                    if not self._running:
+                        termination_reason = "stopped_by_user"
+                        break
+                elif settings.ENABLE_REALTIME or settings.SIM_SPEED_FACTOR < 10.0:
                     sim_time_delta = event_timestamp - self.current_time
                     if sim_time_delta > 0:
                         # Конвертируем минуты симуляции в реальные секунды для паузы
@@ -690,6 +682,51 @@ class SimulationEngine:
                 "real_duration_sec": time.time() - self._simulation_start_real
             }, default=str))
 
+    def intervene(self, event: BaseEvent) -> None:
+        """Вмешательство извне: событие сработает в текущий момент, вне очереди."""
+        self.interventions.append(event)
+
+    async def _process_interventions(self) -> None:
+        while self.interventions:
+            event = self.interventions.pop(0)
+            event.timestamp = self.current_time
+            await self._process_event(event)
+            self._events_processed += 1
+
+    def active_conditions(self) -> List["Condition"]:
+        """Действующие условия; истёкшие забываются."""
+        self.conditions = {slot: c for slot, c in self.conditions.items() if c.until > self.current_time}
+        return list(self.conditions.values())
+
+    def recovery_factor(self) -> float:
+        """Во сколько раз погода ускоряет или замедляет возвращение сил."""
+        return math.prod(c.recovery for c in self.active_conditions())
+
+    def income_factor(self) -> float:
+        """Во сколько раз законы изменили доход."""
+        return math.prod(c.income for c in self.active_conditions())
+
+    def advertising_banned(self) -> bool:
+        return any(c.ad_ban for c in self.active_conditions())
+
+    def choose_sentiment(self, topic: str, author: Optional[Person] = None,
+                         parent: Optional[Trend] = None, occasion: float = 0.0) -> str:
+        """
+        Тон нового поста: его задают события мира, состояние автора и пост, на который он отвечает.
+
+        Args:
+            occasion: Повод для поста, сдвиг к вдохновляющему тону
+        """
+        active = self.active_conditions()
+        if any(c.only_positive for c in active):
+            return "Positive"
+        inspiring = 0.5 + occasion + sum(c.mood_for(topic) for c in active)
+        if author:
+            inspiring += author.tone_shift(topic)
+        if parent:
+            inspiring += MECHANICS["TONE"]["reply"] * (1 if parent.sentiment == "Positive" else -1)
+        return "Positive" if random.random() < min(0.95, max(0.05, inspiring)) else "Negative"
+
     async def _process_event(self, event: BaseEvent) -> None:
         """
         Обрабатывает одно событие и обновляет состояние симуляции.
@@ -707,7 +744,12 @@ class SimulationEngine:
                 "topic": getattr(event, 'topic', None)
             }, default=str))
             
-            event.process(self)
+            if self.journal:
+                before = self.journal.snapshot(self.agents)
+                event.process(self)
+                self.journal.event(event, before, self.agents)
+            else:
+                event.process(self)
             
             # ИСПРАВЛЕНИЕ: Определяем agent_id и trend_id на основе типа события
             agent_id = None
@@ -753,6 +795,7 @@ class SimulationEngine:
                     "topic": getattr(event, 'topic', None),
                     "law_type": getattr(event, 'law_type', None),
                     "weather_type": getattr(event, 'weather_type', None),
+                    "news_text": getattr(event, 'text', None),
                     "recovered_agents": getattr(event, 'recovered_agent_ids', None),
                     "purchase_level": getattr(event, 'purchase_level', None),  # Добавляем уровень покупки для PurchaseAction
                     "event_id": str(event.event_id),
@@ -1208,6 +1251,13 @@ class SimulationEngine:
                 "simulation_time": self.current_time
             }
 
+    def find_agent(self, agent_id: Any) -> Optional[Person]:
+        """Находит агента по id без перебора всего списка."""
+        if self._indexed_agents is not self.agents or len(self._agents_by_id) != len(self.agents):
+            self._indexed_agents = self.agents
+            self._agents_by_id = {str(agent.id): agent for agent in self.agents}
+        return self._agents_by_id.get(str(agent_id))
+
     def _process_update_state_batch(self, update_state_batch: List[Dict]) -> None:
         """
         Пакетная обработка updatestate для множества агентов.
@@ -1219,19 +1269,14 @@ class SimulationEngine:
         """
         for update_state in update_state_batch:
             agent_id = update_state["agent_id"]
-            agent = next((a for a in self.agents if str(a.id) == str(agent_id)), None)
+            agent = self.find_agent(agent_id)
             if not agent:
                 continue
             for attr_name, delta in update_state["attribute_changes"].items():
                 old_value = getattr(agent, attr_name, None)
-                # Применяем изменение
-                if attr_name in ["energy_level", "financial_capability", "trend_receptivity", "social_status"]:
-                    new_value = max(0.0, min(5.0, old_value + delta))
-                elif attr_name == "time_budget":
-                    new_value = max(0, min(5, int(old_value + delta)))
-                else:
-                    new_value = old_value + delta
-                setattr(agent, attr_name, new_value)
+                # Единственное место, где применяются пакетные изменения
+                agent.update_state({attr_name: delta})
+                new_value = getattr(agent, attr_name, None)
                 # Сохраняем только значимые изменения атрибутов
                 if should_save_attribute_change(attr_name, delta, update_state["reason"]):
                     history_record = {
@@ -1415,7 +1460,10 @@ class SimulationEngine:
                 continue
             
             # Проверяем индивидуальное время следующего действия агента
-            next_action_time = self._agent_next_action_time.get(agent.id, self.current_time)
+            # Утром все просыпаются вразнобой, а не хором в 08:00
+            next_action_time = self._agent_next_action_time.setdefault(
+                agent.id, self.current_time + random.uniform(0.0, 60.0)
+            )
             
             # Если время агента еще не пришло, пропускаем
             if self.current_time < next_action_time:
@@ -1446,9 +1494,7 @@ class SimulationEngine:
             try:
                 if action_name == "Post":
                     # Выбираем лучшую тему для поста
-                    best_topic = "ECONOMIC"  # Дефолт
-                    if hasattr(agent, 'interests') and agent.interests:
-                        best_topic = max(agent.interests.keys(), key=lambda t: agent.interests[t]).upper()
+                    best_topic = agent.choose_topic(self.affinity_map)
                     
                     post_event = PublishPostAction(
                         agent_id=agent.id,
@@ -1500,11 +1546,12 @@ class SimulationEngine:
             # Записываем событие в дневной план
             self._daily_scheduled_events[day_key].append(event_timestamp)
             
-            # ИСПРАВЛЕНИЕ: Увеличиваем интервалы для снижения активности
-            base_interval = random.uniform(30.0, 45.0)  # Увеличено с 15-20 до 30-45 минут
-            jitter = random.uniform(-5.0, 5.0)  # ±5 минут для избежания синхронизации
-            next_action_interval = max(20.0, base_interval + jitter)  # Минимум 20 минут
-            
+            # Свободное время распределяется до полуночи; что не влезло, переносится на утро
+            minutes_left = 960.0 - self.current_time % 1440.0
+            next_action_interval = agent.minutes_to_next_action(minutes_left)
+            if next_action_interval >= minutes_left:
+                next_action_interval = minutes_left + 480.0 + random.uniform(0.0, 60.0)
+
             self._agent_next_action_time[agent.id] = self.current_time + next_action_interval
             
             # Обновляем метрики использования лимитов
@@ -1826,9 +1873,7 @@ class SimulationEngine:
                 
                 if action_name == "Post":
                     # Выбираем лучшую тему для поста
-                    best_topic = "ECONOMIC"  # Дефолт
-                    if hasattr(agent, 'interests') and agent.interests:
-                        best_topic = max(agent.interests.keys(), key=lambda t: agent.interests[t]).upper()
+                    best_topic = agent.choose_topic(self.affinity_map)
                     
                     # Создаем событие публикации поста
                     post_event = PublishPostAction(
@@ -2009,7 +2054,7 @@ class SimulationEngine:
         elif update_type == "trend_interaction":
             # Агрегируем взаимодействия с трендами
             # Каждая запись = +1 к total_interactions в БД
-            trend_id = str(update["trend_id"])
+            trend_id = update["trend_id"]
             existing = next((t for t in self._aggregated_trends if t["trend_id"] == trend_id), None)
             if existing:
                 existing["interaction_count"] = existing.get("interaction_count", 0) + 1

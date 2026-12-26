@@ -89,7 +89,7 @@ class Trend(Base):
     trend_id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     simulation_id = Column(UUID(as_uuid=True), ForeignKey("simulation_runs.run_id"), nullable=False)
     topic = Column(String(50), nullable=False)  # Economic, Health, Spiritual, etc.
-    originator_id = Column(UUID(as_uuid=True), ForeignKey("persons.id"), nullable=False)
+    originator_id = Column(UUID(as_uuid=True), ForeignKey("persons.id"), nullable=True)  # NULL: запись города
     parent_trend_id = Column(UUID(as_uuid=True), ForeignKey("trends.trend_id"), nullable=True)
     
     # Temporal data

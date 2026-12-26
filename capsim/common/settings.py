@@ -24,6 +24,8 @@ class ActionConfig:
         self.limits = {}
         self.effects = {}
         self.shop_weights = {}
+        self.receptivity = {"recovery_rate": 0.05}
+        self.day_pace = {"time_reserve": 0.5, "average_action_time": 0.45, "min_interval": 20.0}
         self._load_config()
     
     def _load_config(self):
@@ -43,6 +45,8 @@ class ActionConfig:
             self.limits = config_data.get('LIMITS', {})
             self.effects = config_data.get('EFFECTS', {})
             self.shop_weights = config_data.get('SHOP_WEIGHTS', {})
+            self.receptivity = config_data.get('RECEPTIVITY', self.receptivity)
+            self.day_pace = config_data.get('DAY_PACE', self.day_pace)
             self.night_recovery = config_data.get('NIGHT_RECOVERY', {"energy_bonus":1.2, "financial_bonus":1.0})
             
             logger.info(f"✅ ActionConfig loaded from {config_path}")

@@ -119,6 +119,18 @@ def interest_category_to_topics(interest_category: str) -> List[str]:
     return topics
 
 
+def lookup_by_topic(scores: Dict[str, float], topic: str, default: float) -> float:
+    """
+    Достаёт значение по теме независимо от формы записи ключа.
+
+    В БД темы хранятся как "Economic", в событиях как "ECONOMIC".
+    """
+    for key in (topic, topic_to_display_name(topic), topic.upper()):
+        if key in scores:
+            return scores[key]
+    return default
+
+
 def validate_topic_code(topic_code: str) -> bool:
     """
     Проверяет валидность кода топика.

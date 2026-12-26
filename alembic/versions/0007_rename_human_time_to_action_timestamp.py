@@ -17,6 +17,8 @@ depends_on = None
 
 
 def upgrade():
+    # Имя этой ревизии длиннее 32 символов, которые Alembic отводит по умолчанию
+    op.execute("ALTER TABLE capsim.alembic_version ALTER COLUMN version_num TYPE varchar(64)")
     """Rename human_time column to action_timestamp in events table."""
     # Drop the old index
     op.drop_index('ix_events_human_time', table_name='events')

@@ -1,0 +1,499 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Лента мира CAPSIM</title>
+<style>
+:root{color-scheme:light dark;
+  --bg:light-dark(#fbfbfa,#15181a);--ink:light-dark(#15181a,#eceeec);--soft:light-dark(#565e61,#a1a9aa);
+  --line:light-dark(#dfe2e0,#2b3032);--fill:light-dark(#eceeec,#212628);--mark:light-dark(#9a5a00,#f2b45c);
+  --up:light-dark(#0c7350,#58d6a2);--down:light-dark(#b8263b,#ff8a95)}
+*{box-sizing:border-box;min-width:0;scrollbar-width:thin;scrollbar-color:var(--soft) transparent}
+::selection{background:var(--mark);color:var(--bg)}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Avenir Next","Segoe UI",system-ui,sans-serif;overflow:hidden;
+  display:grid;grid-template:auto minmax(0,1fr)/minmax(340px,27%) minmax(0,1fr);height:100dvh}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:start}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--mark);outline-offset:2px;border-radius:6px}
+[hidden]{display:none!important}
+h1,h2,h3,p{margin:0}h2{font-size:19px;line-height:1.3}h3{font-size:15px}
+svg{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.soft{color:var(--soft);font-size:14px}
+.btn{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 14px;border-radius:8px;font-size:15px;font-weight:600;white-space:nowrap}
+.btn:hover:not(:disabled),.btn[aria-expanded=true]{background:var(--fill)}
+.btn[aria-pressed=true],.main{background:var(--ink);color:var(--bg)}
+.btn[aria-pressed=true]:hover:not(:disabled),.main:hover:not(:disabled){background:var(--ink);opacity:.86}
+
+header{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 16px;border-bottom:1px solid var(--line)}
+h1{font-size:15px;font-weight:700;margin-inline-end:10px}
+#clock{font-size:26px;font-weight:600;line-height:1.1;font-variant-numeric:tabular-nums;white-space:nowrap}
+#when{flex:1;min-width:200px}#note{line-height:1.3}
+#play{min-width:142px}
+#speeds{display:flex;align-items:center}#speeds .btn{padding:0 11px}#speeds span{padding-inline-end:6px}
+
+#flow{overflow-y:auto;overscroll-behavior:contain;border-right:1px solid var(--line);padding:0 16px 40px;position:relative}
+#fresh{position:sticky;top:10px;z-index:3;display:flex;margin:10px auto -54px;box-shadow:0 6px 20px #0005}
+.post{display:grid;grid-template-columns:36px minmax(0,1fr);gap:4px 12px;padding:16px 0;border-bottom:1px solid var(--line)}
+@media(prefers-reduced-motion:no-preference){.post.in{animation:in .4s cubic-bezier(.16,1,.3,1)}@keyframes in{from{opacity:0;transform:translateY(-10px)}}}
+.face{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;flex:none;color:#fff;font-size:13px;font-weight:700}
+.by{display:flex;flex-wrap:wrap;gap:0 8px;align-items:baseline;font-size:14px;color:var(--soft)}
+.by button,.by b{font-size:15px;font-weight:700;color:var(--ink)}.by button:hover,.facts button:hover{text-decoration:underline;text-underline-offset:3px}
+.by time{margin-inline-start:auto;font-variant-numeric:tabular-nums}
+.text{margin:2px 0 8px;overflow-wrap:anywhere}
+.quote{margin:4px 0 6px;padding:8px 12px;border-radius:8px;background:var(--fill);font-size:14px;color:var(--soft)}
+.facts{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:14px;color:var(--soft)}
+.facts button{font-weight:600;color:var(--ink)}
+.Positive{color:var(--up)}.Negative{color:var(--down)}
+.city .face{border-radius:8px;background:var(--ink);color:var(--bg)}.city .text{font-weight:600}
+.thread{grid-column:2}.thread .post{border:0;border-top:1px solid var(--line);padding:12px 0}
+.empty{padding:40px 0;color:var(--soft)}
+
+#stage{container-type:inline-size;position:relative;overflow:hidden;background:#10161c;display:flex;flex-direction:column}
+#city,.over{position:absolute;inset:0;width:100%;height:100%;display:block}
+#city{cursor:grab;touch-action:none}#city.hit{cursor:pointer}#city.grab{cursor:grabbing}.over{pointer-events:none}
+.plate{background:var(--bg);border-radius:12px;box-shadow:0 8px 28px #0006}
+#god{position:relative;z-index:4;align-self:center;max-width:calc(100% - 24px);margin:12px 12px 0;padding:4px}
+#god .row{display:flex;gap:2px;align-items:center}
+#god .row i{width:1px;height:24px;margin:0 4px;background:var(--line)}
+#now{display:flex;flex-wrap:wrap;gap:4px;padding:4px}#now:empty{display:none}
+#now button{display:inline-flex;align-items:center;gap:8px;min-height:36px;padding:0 10px;border-radius:7px;background:var(--fill);font-size:14px}
+#now button:hover{background:var(--line)}#now svg{width:14px;height:14px}
+.drop{position:absolute;top:calc(100% + 6px);right:0;width:min(400px,calc(100vw - 24px));padding:8px;max-height:60vh;overflow:auto}
+#laws{display:grid}#laws .btn{justify-content:space-between;width:100%}#laws small{font-weight:500;font-size:13px}
+#news{padding:14px;display:grid;gap:12px}
+#news .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+label{display:block;font-size:14px;color:var(--soft);margin-bottom:4px}
+textarea,select{width:100%;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--soft);border-radius:8px;padding:9px 11px;caret-color:var(--mark)}
+textarea{display:block;min-height:84px;resize:vertical}textarea::placeholder{color:var(--soft);opacity:1}select{min-height:44px}
+.main{justify-content:center}
+
+#side{position:absolute;z-index:3;top:var(--below,84px);right:12px;bottom:148px;width:min(380px,calc(100% - 24px));display:flex;flex-direction:column;overflow:hidden}
+#side>div{overflow-y:auto;overscroll-behavior:contain;padding:16px}
+.top{display:flex;gap:12px;align-items:center;margin-bottom:14px}.top>div:not(.face){flex:1}.top small{display:block}
+.icon{display:grid;place-items:center;width:44px;height:44px;border-radius:8px;flex:none}.icon:hover{background:var(--fill)}
+.state{display:grid;grid-template-columns:1fr auto;gap:2px 10px;margin-bottom:8px;font-size:14px}
+.bar{grid-column:1/-1;display:flex;height:4px;border-radius:2px;overflow:hidden;background:var(--fill)}
+.bar i{display:block}.bar .p{background:var(--up)}.bar .n{background:var(--down)}.bar .s{background:var(--ink)}
+#life{list-style:none;margin:12px 0 0;padding:0;font-size:14px}
+#life li{padding:9px 0;border-top:1px solid var(--line)}
+#life time{color:var(--soft);font-variant-numeric:tabular-nums}#life small{display:block;font-size:13px;color:var(--soft)}
+
+#setup .tabs{display:flex;gap:4px;margin-bottom:14px}
+#setup section{margin-top:22px}#setup h3{margin-bottom:8px}
+.knob{display:grid;grid-template-columns:1fr auto;gap:0 12px;padding:6px 0;font-size:15px}
+.knob label{margin:0;font-size:15px;color:var(--ink)}.knob output{font-weight:600;font-variant-numeric:tabular-nums}.knob p,.knob input{grid-column:1/-1}
+.knob p{font-size:13px;line-height:1.35;color:var(--soft)}
+input[type=range]{appearance:none;width:100%;height:28px;margin:0;background:none;cursor:pointer}
+input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:linear-gradient(90deg,var(--ink) var(--at,50%),var(--line) 0)}
+input[type=range]::-webkit-slider-thumb{appearance:none;width:18px;height:18px;margin-top:-7px;border-radius:50%;background:var(--ink);border:3px solid var(--bg);box-shadow:0 0 0 1px var(--ink)}
+input[type=range]::-moz-range-track{height:4px;border-radius:2px;background:var(--line)}input[type=range]::-moz-range-progress{height:4px;border-radius:2px;background:var(--ink)}
+input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;background:var(--ink);border:3px solid var(--bg);box-shadow:0 0 0 1px var(--ink)}
+#setup .foot{position:sticky;bottom:-16px;margin:16px -16px -16px;padding:12px 16px 16px;background:var(--bg);border-top:1px solid var(--line);display:grid;gap:8px}
+#setup .foot .btn{justify-content:center}
+
+#foot{position:relative;z-index:2;margin:auto 12px 12px;pointer-events:none;display:grid;gap:8px}
+#foot>*{pointer-events:auto}
+.under{display:flex;justify-content:space-between;align-items:end;gap:12px;pointer-events:none!important}
+#where{padding:6px 12px;font-size:14px;border-radius:8px}
+#eye{display:flex;flex:none;pointer-events:auto}
+#topics{display:grid;grid-template-columns:repeat(7,1fr);gap:2px;padding:4px}
+.topic{display:grid;grid-template-columns:1fr auto;align-items:center;gap:0 8px;min-height:44px;padding:5px 10px 6px;border-radius:8px;font-size:14px}
+.topic span:first-child{grid-column:1/-1}.topic .bar{grid-column:1;grid-row:2}.topic b{font-variant-numeric:tabular-nums}
+.topic:hover{background:var(--fill)}.topic[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+
+@media(max-width:1260px){#speeds span{display:none}#play{min-width:128px}header .btn{padding:0 11px}}
+@container(max-width:640px){#god .weather .btn span{display:none}#god .weather .btn[aria-pressed=true] span{display:inline}}
+@media(max-width:820px){
+  body{grid-template:auto 52dvh minmax(0,1fr)/minmax(0,1fr)}
+  header{padding:6px 12px;gap:4px 10px}h1,#speeds span{display:none}#clock{font-size:21px}#when{flex:1 0 190px}#note{font-size:13px;line-height:1.25}
+  #play{min-width:0;order:5;padding:0 12px}#play span{display:none}#speeds{order:6;flex:1 0 220px;justify-content:space-between}header .word{display:none}header .btn{padding:0 10px}
+  #stage{grid-row:2}#flow{grid-row:3;border:0;border-top:1px solid var(--line)}
+  #god{margin:8px 8px 0;max-width:calc(100% - 16px)}#god .btn{padding:0 10px}#god .row{gap:0}#god .weather .btn[aria-pressed=true] span,#lawsOpen svg,#newsOpen svg{display:none}
+  #now{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}#now button{flex:none}#where.idle{visibility:hidden}
+  .drop{position:fixed;top:auto;bottom:8px;left:8px;right:8px;width:auto;max-height:72dvh}
+  #side{position:fixed;inset:auto 0 0;width:auto;height:76dvh;z-index:9;border-radius:14px 14px 0 0}
+  #foot{margin:auto 8px 8px;gap:6px}#eye .icon{width:40px;height:40px}
+  #topics{display:flex;overflow-x:auto;scrollbar-width:none}.topic{flex:none;min-width:112px}
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>CAPSIM</h1>
+  <div id="when"><div id="clock">День 1, 08:00</div>
+  <div id="note" class="soft" role="status">Подключаюсь к миру</div></div>
+  <button id="play" class="btn main"></button>
+  <div id="speeds" role="group" aria-label="Сколько длится час мира"></div>
+  <button id="toWorld" class="btn" aria-label="Новый мир"></button>
+  <button id="toMechanics" class="btn" aria-label="Настройки"></button>
+</header>
+<section id="flow" aria-label="Лента" tabindex="-1">
+  <button id="fresh" class="btn main" hidden></button>
+  <div id="feed"></div>
+  <p class="empty" id="empty">Здесь появятся посты, как только люди начнут писать.</p>
+</section>
+<main id="stage">
+  <canvas id="city" role="img" aria-label="Город с жителями. Всё о человеке можно открыть и по имени в ленте."></canvas>
+  <div id="god" class="plate" role="group" aria-label="Вмешаться в мир">
+    <div class="row">
+      <div id="weather" class="row weather" role="group" aria-label="Погода"></div><i></i>
+      <button id="lawsOpen" class="btn" aria-expanded="false" aria-controls="laws"></button>
+      <button id="newsOpen" class="btn" aria-expanded="false" aria-controls="news"></button>
+    </div>
+    <div id="now"></div>
+    <div id="laws" class="drop plate" hidden></div>
+    <form id="news" class="drop plate" hidden>
+      <div><label for="newsText">Что случилось в городе</label>
+      <textarea id="newsText" maxlength="280" required placeholder="На площади нашли дверь, которой вчера не было"></textarea></div>
+      <div class="two">
+        <div><label for="newsTopic">Тема</label><select id="newsTopic"></select></div>
+        <div><label for="newsTone">Какая она</label><select id="newsTone"><option value="Negative">Тревожит</option><option value="Positive">Вдохновляет</option></select></div>
+      </div>
+      <button class="btn main">Опубликовать</button>
+    </form>
+  </div>
+  <aside id="side" class="plate" hidden><div id="who" hidden></div><div id="setup" hidden></div></aside>
+  <div id="foot">
+    <div class="under"><p id="where" class="plate"></p>
+      <div id="eye" class="plate" role="group" aria-label="Камера"></div></div>
+    <div id="topics" class="plate" role="group" aria-label="О чём говорят последние 3 часа. Нажмите на тему, чтобы читать только её."></div>
+  </div>
+</main>
+<script src="/stage.js"></script>
+<script src="/city.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const TOPICS = {ECONOMIC:'Экономика',HEALTH:'Здоровье',SPIRITUAL:'Духовное',CONSPIRACY:'Заговоры',SCIENCE:'Наука',CULTURE:'Культура',SPORT:'Спорт'};
+const TONE = {Positive:'вдохновляет',Negative:'тревожит'};
+const JOBS = {
+  ShopClerk:['Продавец','#8a5a00'],Worker:['Рабочий','#7a4b36'],Developer:['Разработчик','#2f5fc4'],Politician:['Политик','#8c2f39'],
+  Blogger:['Блогер','#b8327a'],Businessman:['Предприниматель','#1f6f5c'],SpiritualMentor:['Духовный наставник','#6b4fb3'],Philosopher:['Философ','#4a5a78'],
+  Unemployed:['Без работы','#666b73'],Teacher:['Учитель','#24788f'],Artist:['Художник','#c04a1d'],Doctor:['Врач','#1b7a3d'],
+  Student:['Студент','#3f6d8f'],Artisan:['Ремесленник','#8b5e34'],Marketer:['Маркетолог','#a03c94'],Athlete:['Спортсмен','#2b7f6b'],Fraudster:['Мошенник','#3b3f46']};
+const STATE = {energy_level:'Энергия',financial_capability:'Деньги',social_status:'Статус',trend_receptivity:'Интерес к ленте',time_budget:'Свободное время'};
+const GOODS = {L1:'еду или одежду',L2:'билеты или технику',L3:'транспорт или жильё'};
+const VIRTUES = {education:'Учится новому',sport:'Занимается спортом',spiritual:'Ищет душевный покой',art:'Занимается искусством'};
+const MAX_POSTS = 600, MAX_SHOWN = 120;
+
+let agents = new Map(), posts = [], byId = new Map(), waiting = [], topic = null, person = null, clock = {}, socket;
+const cards = new Map();
+let places = {}, where = {};
+const HINT = 'Нажмите на человека, чтобы узнать о нём больше';
+const city = makeCity($('city'), {
+  color: agent => JOBS[agent.profession][1],
+  open: id => openPerson(id),
+  hint(hit) {
+    $('where').classList.toggle('idle', !hit);
+    if (hit?.person) { const a = agents.get(hit.person); $('where').textContent = `${a.name}, ${JOBS[a.profession][0].toLowerCase()}. ${hit.walking ? 'Идёт сюда: ' : ''}${places[where[a.id]]}`; }
+    else if (hit?.place) $('where').textContent = `${places[hit.place]}: ${hit.count ? `${hit.count} ${plural(hit.count, 'человек', 'человека', 'человек')}` : 'никого'}`;
+    else $('where').textContent = HINT;
+  }});
+
+const ICONS = {
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/>',
+  rain: '<path d="M7 14a4 4 0 0 1 .5-8 5.5 5.5 0 0 1 10.3 1.500A3.3 3.3 0 0 1 17.5 14M8.5 17l-1 3m5-3-1 3m5-3-1 3"/>',
+  heat: '<path d="M10 14V5.500a2 2 0 0 1 4 0V14a4 4 0 1 1-4 0zM12 10v7"/>',
+  storm: '<path d="M7 14a4 4 0 0 1 .5-8 5.5 5.5 0 0 1 10.3 1.500A3.3 3.3 0 0 1 17.5 14M13 11l-3 5h4l-3 5"/>',
+  law: '<path d="M4 20h16M5 9.5 12 5l7 4.500zM7 10v7m5-7v7m5-7v7"/>', news: '<path d="M4 10v4h3l8 4V6L7 10zM18.5 9.500a4 4 0 0 1 0 5M8 14l1 5h2"/>',
+  tune: '<path d="M4 7h9m5 0h2M4 17h3m5 0h8"/><circle cx="15.5" cy="7" r="2.2"/><circle cx="9.5" cy="17" r="2.2"/>', world: '<path d="M4 20V9l5-3v14M9 20V4l7 3v13m0 0V11l4 2v7M3 20h18"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>', play: '<path d="M8 5.500v13l10-6.500z"/>', pause: '<path d="M9 6v12m6-12v12"/>',
+  plus: '<path d="M12 6v12M6 12h12"/>', minus: '<path d="M6 12h12"/>', home: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5m11-5v5h-5"/>',
+  left: '<path d="M5 12a7 7 0 1 0 2.5-5.300M5 4v4.500h4.5"/>', right: '<path d="M19 12a7 7 0 1 1-2.5-5.300M19 4v4.500h-4.5"/>'};
+const icon = name => { const t = document.createElement('template'); t.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] ?? ''}</svg>`; return t.content.firstChild; };
+const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter(k => k != null)); return e; };
+const send = message => socket?.readyState === 1 && socket.send(JSON.stringify(message));
+const plural = (n, one, few, many) => { const a = n % 10, b = n % 100; return a === 1 && b !== 11 ? one : a > 1 && a < 5 && (b < 12 || b > 14) ? few : many; };
+const nameOf = id => id ? agents.get(id)?.name ?? 'Кто-то' : 'Город';
+const CITY = {weather:'Погода',law:'Закон',news:'Новость'};
+
+function face(agent) {
+  if (!agent) { const e = h('div', {className: 'face', textContent: 'Г'}); e.setAttribute('aria-hidden', 'true'); return e; }
+  const e = h('div', {className: 'face', textContent: agent.name.split(' ').map(w => w[0]).join('')});
+  e.style.background = JOBS[agent.profession][1];
+  e.setAttribute('aria-hidden', 'true');
+  return e;
+}
+
+function card(post, nested) {
+  const agent = agents.get(post.author_id);
+  const thread = h('div', {className: 'thread', hidden: true});
+  const replies = h('button', {onclick: () => toggleThread(post, thread)});
+  const reach = h('span'), touched = h('span');
+  const body = h('div', {},
+    h('div', {className: 'by'},
+      agent ? h('button', {textContent: agent.name, onclick: () => openPerson(agent.id)}) : h('b', {textContent: 'Город'}),
+      h('span', {textContent: agent ? JOBS[agent.profession][0] : CITY[post.city]}),
+      h('time', {textContent: post.clock})),
+    post.parent && !nested ? h('div', {className: 'quote', textContent: `↳ ${nameOf(post.parent.author_id)}: ${post.parent.text}`}) : null,
+    h('p', {className: 'text', textContent: post.text}),
+    h('div', {className: 'facts'},
+      h('span', {textContent: TOPICS[post.topic]}),
+      h('span', {className: post.sentiment, textContent: TONE[post.sentiment]}),
+      reach, touched, replies));
+  const root = h('article', {className: agent ? 'post' : 'post city'}, face(agent), body, thread);
+  root.count = () => {
+    reach.textContent = post.read ? `прочитали ${post.read}` : 'ещё не читали';
+    touched.textContent = post.touched ? `задело ${post.touched}` : '';
+    touched.hidden = !post.touched;
+    replies.textContent = `${post.replies} ${plural(post.replies, 'ответ', 'ответа', 'ответов')}`;
+    replies.hidden = !post.replies;
+  };
+  root.count();
+  return root;
+}
+
+async function toggleThread(post, thread) {
+  thread.hidden = !thread.hidden;
+  if (thread.hidden) return;
+  const answer = await fetch(`/api/posts/${post.id}/replies`);
+  if (answer.ok) thread.replaceChildren(...(await answer.json()).map(p => card(p, true)));
+}
+
+const fits = post => !topic || post.topic === topic;
+function show(post, animate) {
+  const e = card(post);
+  if (animate) e.classList.add('in');
+  cards.set(post.id, e);
+  $('feed').prepend(e);
+  $('empty').hidden = true;
+  while ($('feed').childElementCount > MAX_SHOWN) $('feed').lastElementChild.remove();
+}
+function redraw() {
+  cards.clear(); waiting = [];
+  $('feed').replaceChildren();
+  $('empty').hidden = false;
+  $('empty').textContent = topic ? 'По этой теме пока никто не писал.' : 'Здесь появятся посты, как только люди начнут писать.';
+  posts.filter(fits).slice(-MAX_SHOWN).forEach(p => show(p));
+  drawFresh();
+}
+function drawFresh() {
+  const n = waiting.length;
+  $('fresh').hidden = !n;
+  $('fresh').textContent = `Показать ${n} ${plural(n, 'новый пост', 'новых поста', 'новых постов')}`;
+}
+function flush() {
+  waiting.slice(-MAX_SHOWN).forEach(p => show(p));
+  waiting = []; drawFresh();
+}
+const flow = $('flow'), atTop = () => flow.scrollTop < 40;
+$('fresh').onclick = () => { flush(); flow.scrollTop = 0; };
+flow.addEventListener('scroll', () => { if (atTop() && waiting.length) flush(); }, {passive: true});
+
+function addPost(post) {
+  city.say(post);
+  posts.push(post); byId.set(post.id, post);
+  if (posts.length > MAX_POSTS) { const old = posts.shift(); byId.delete(old.id); cards.delete(old.id); }
+  const parent = post.parent && byId.get(post.parent.id);
+  if (parent) { parent.replies = post.parent.replies; cards.get(parent.id)?.count(); }
+  if (!fits(post)) return;
+  // Читателя, ушедшего вниз по ленте, новые посты не сдвигают
+  if (atTop()) show(post, true); else { waiting.push(post); drawFresh(); }
+}
+
+function drawTopics() {
+  const count = Object.fromEntries(Object.keys(TOPICS).map(k => [k, {Positive: 0, Negative: 0}]));
+  posts.forEach(p => { if (p.t >= clock.t - 180) count[p.topic][p.sentiment]++; });
+  const total = k => count[k].Positive + count[k].Negative;
+  const top = Math.max(1, ...Object.keys(TOPICS).map(total));
+  for (const key of Object.keys(TOPICS)) {
+    let e = $('t-' + key);
+    if (!e) {
+      e = h('button', {id: 't-' + key, className: 'topic', onclick: () => { topic = topic === key ? null : key; redraw(); drawTopics(); }},
+        h('span', {textContent: TOPICS[key]}), h('b'), h('span', {className: 'bar'}, h('i', {className: 'p'}), h('i', {className: 'n'})));
+      $('topics').append(e);
+    }
+    e.setAttribute('aria-pressed', topic === key);
+    e.children[1].textContent = total(key);
+    e.querySelector('.p').style.width = count[key].Positive / top * 100 + '%';
+    e.querySelector('.n').style.width = count[key].Negative / top * 100 + '%';
+  }
+}
+
+function drawClock() {
+  $('clock').textContent = `День ${clock.day + 1}, ${clock.clock}`;
+  if ($('play').dataset.paused !== String(clock.paused)) {
+    $('play').dataset.paused = clock.paused;
+    $('play').replaceChildren(icon(clock.paused ? 'play' : 'pause'), h('span', {textContent: clock.paused ? 'Продолжить' : 'Пауза'}));
+    $('play').setAttribute('aria-label', clock.paused ? 'Продолжить' : 'Пауза');
+  }
+  $('play').disabled = clock.status !== 'running';
+  $('note').textContent = clock.status === 'finished' ? 'История мира закончилась' : clock.status === 'failed' ? 'Мир остановился из-за ошибки'
+    : clock.paused ? 'Время остановлено' : clock.night ? 'Ночь, все спят. Проматываю до утра' : `Живут ${agents.size} ${plural(agents.size, 'человек', 'человека', 'человек')}`;
+  city.clock(clock);
+  drawConditions();
+  for (const b of $('speeds').querySelectorAll('button')) b.setAttribute('aria-pressed', b.value == clock.speed);
+}
+
+let drawnConditions = '';
+function drawConditions() {
+  if ($('writer')) $('writer').textContent = clock.writer ?? '';
+  const list = (clock.conditions ?? []).filter(c => c.kind !== 'news'), key = JSON.stringify([list, clock.status, clock.day]);
+  if (key === drawnConditions) return;
+  drawnConditions = key;
+  const active = new Map(list.map(c => [c.code, c])), until = c => `${c.until_day > clock.day ? `до дня ${c.until_day + 1}, ` : 'до '}${c.until}`;
+  for (const b of document.querySelectorAll('#god [data-code]')) {
+    const c = active.get(b.dataset.code);
+    b.setAttribute('aria-pressed', !!c); b.title = c ? `Действует ${until(c)}. Нажмите, чтобы прекратить` : '';
+    if (b.parentNode.id === 'laws') b.lastChild.textContent = c ? `${until(c)}, отменить` : '';
+  }
+  for (const b of $('god').querySelectorAll('button')) b.disabled = clock.status !== 'running';
+  $('now').replaceChildren(...list.map(c => h('button', {title: 'Прекратить сейчас', onclick: () => send({command: 'end', value: c.slot})}, `${c.title} ${until(c)}`, icon('close'))));
+  $('now').querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-label', `Прекратить: ${list[i].title}`));
+}
+// Действие бога: новость о нём окажется вверху ленты, поэтому лента возвращается к началу
+function act(message) { send(message); drop(null); flush(); flow.scrollTop = 0; }
+function leverage(command, value) {
+  const c = (clock.conditions ?? []).find(x => x.code === value);
+  if (c) send({command: 'end', value: c.slot}); else act({command, value});
+}
+function drop(id) {
+  if (id) { closePerson(); side(null); }
+  for (const k of ['laws', 'news']) { $(k).hidden = k !== id; $(k + 'Open').setAttribute('aria-expanded', k === id); }
+  if (id === 'news') $('newsText').focus();
+}
+for (const [k, name, text] of [['laws', 'law', 'Законы'], ['news', 'news', 'Новость']]) {
+  $(k + 'Open').append(icon(name), h('span', {textContent: text}));
+  $(k + 'Open').onclick = () => drop($(k).hidden ? k : null);
+}
+document.addEventListener('pointerdown', e => { if (!$('god').contains(e.target)) drop(null); });
+$('newsTopic').append(...Object.entries(TOPICS).map(([value, textContent]) => h('option', {value, textContent})));
+$('news').onsubmit = e => {
+  e.preventDefault();
+  const text = $('newsText').value.trim();
+  if (!text) return;
+  act({command: 'news', text, topic: $('newsTopic').value, sentiment: $('newsTone').value});
+  $('newsText').value = '';
+};
+
+async function openPerson(id) {
+  person = id;
+  city.select(id); drop(null);
+  await drawPerson();
+  $('close')?.focus({preventScroll: true});
+}
+function side(id) { $('who').hidden = id !== 'who'; $('setup').hidden = id !== 'setup'; $('side').hidden = !id; }
+function closePerson() { person = null; city.select(null); if (!$('who').hidden) side(null); }
+const LIFE = {
+  post: i => `Пишет: ${i.text}`, reply: i => `Отвечает: ${i.text}`,
+  touched: i => `Задело: «${i.text}» (${nameOf(i.author_id)})`, read: i => `Читает: «${i.text}» (${nameOf(i.author_id)})`,
+  scammed: i => `Верит мошеннику и теряет деньги: «${i.text}» (${nameOf(i.author_id)})`,
+  purchase: i => i.item ? `Покупка: ${i.item}` : `Покупает ${GOODS[i.level]}`, selfdev: i => VIRTUES[i.virtue] ?? 'Занимается саморазвитием'};
+async function drawPerson() {
+  const id = person, answer = await fetch(`/api/agents/${id}`);
+  if (person !== id) return;
+  if (!answer.ok) return closePerson();
+  const p = await answer.json();
+  const top = $('who').scrollTop, focused = document.activeElement?.id === 'close';
+  const changes = i => Object.entries(i.changes).map(([k, [a, b]]) => [STATE[k], b - a]).filter(([, d]) => Math.abs(d) >= .01)
+    .map(([n, d]) => `${n.toLowerCase()} ${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(2).replace('.', ',')}`).join(', ');
+  $('who').replaceChildren(
+    h('div', {className: 'top'}, face(p),
+      h('div', {}, h('h2', {textContent: p.name}), h('small', {className: 'soft', textContent: `${JOBS[p.profession][0]}, ${places[where[p.id]]}, ${p.posts} ${plural(p.posts, 'пост', 'поста', 'постов')}`})),
+      shut(closePerson)),
+    ...Object.entries(STATE).map(([k, label]) => {
+      const fill = h('i', {className: 's'}); fill.style.width = p.state[k] / 5 * 100 + '%';
+      return h('div', {className: 'state'}, h('span', {textContent: label}), h('b', {textContent: p.state[k].toFixed(1).replace('.', ',')}), h('span', {className: 'bar'}, fill));
+    }),
+    h('ul', {id: 'life'}, ...p.timeline.slice(0, 60).map(i => {
+      const what = changes(i);
+      return h('li', {}, h('time', {textContent: i.clock + ' '}), LIFE[i.what](i), what ? h('small', {textContent: what}) : null);
+    })));
+  side('who');
+  $('who').scrollTop = top;
+  if (focused) $('close').focus({preventScroll: true});
+}
+addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  const opened = ['laws', 'news'].find(k => !$(k).hidden);
+  if (opened) { drop(null); $(opened + 'Open').focus(); } else if (!$('setup').hidden) side(null); else closePerson();
+});
+
+// --- настройки ---
+let settings = null, tab = 'mechanics', draft = null;
+const shut = onclick => { const b = h('button', {id: 'close', className: 'icon', onclick}, icon('close')); b.setAttribute('aria-label', 'Закрыть'); return b; };
+const comma = n => String(+n.toFixed(2)).replace('.', ',');
+function knob({id, label, hint, value, min = 0, max, step, show, input, change}) {
+  const out = h('output'), range = h('input', {type: 'range', id, min, max, step});
+  const paint = () => { out.textContent = show(+range.value); range.setAttribute('aria-valuetext', out.textContent); range.style.setProperty('--at', (range.value - min) / (max - min) * 100 + '%'); };
+  range.value = value; range.repaint = paint; paint();
+  range.oninput = () => { input?.(+range.value); paint(); };
+  range.onchange = () => change?.(+range.value);
+  const name = h('label', {textContent: label}); name.htmlFor = id;
+  return h('div', {className: 'knob'}, name, out, range, hint ? h('p', {textContent: hint}) : null);
+}
+const strength = (v, usual) => v === 0 ? 'выключено' : Math.abs(v / usual - 1) < .04 ? 'как обычно' : `× ${comma(v / usual)}`;
+function openSetup(which) { tab = which; draft = null; person = null; city.select(null); drop(null); side('setup'); drawSetup(); $('close').focus({preventScroll: true}); }
+function drawSetup() {
+  if (!settings || $('setup').hidden) return;
+  const s = settings, box = $('setup'), scroll = box.scrollTop, parts = [];
+  parts.push(h('div', {className: 'top'}, h('div', {}, h('h2', {textContent: tab === 'world' ? 'Новый мир' : 'Настройки'})), shut(() => side(null))));
+  parts.push(h('div', {className: 'tabs', role: 'group'}, ...[['mechanics', 'Как всё устроено'], ['world', 'Кто здесь живёт']].map(([k, textContent]) => {
+    const b = h('button', {className: 'btn', textContent, onclick: () => { tab = k; box.scrollTop = 0; drawSetup(); }}); b.setAttribute('aria-pressed', tab === k); return b; })));
+  if (tab === 'mechanics') {
+    parts.push(h('p', {className: 'soft', textContent: 'Меняется сразу, прямо в идущем мире.'}));
+    for (const group of new Set(s.knobs.map(k => k.group))) parts.push(h('section', {}, h('h3', {textContent: group}), ...s.knobs.filter(k => k.group === group).map(k =>
+      knob({id: 'k-' + k.path, label: k.label, hint: k.hint, value: k.value, max: k.top, step: k.top / 100, show: v => strength(v, k.usual), change: v => send({command: 'tune', value: {mechanics: {[k.path]: v}}})}))));
+    parts.push(h('p', {id: 'writer', className: 'soft', textContent: clock.writer ?? '', style: 'margin-top:18px'}));
+    parts.push(h('div', {className: 'foot'}, h('button', {className: 'btn', textContent: 'Вернуть всё к исходному', onclick: () => { draft = null; send({command: 'untune'}); }})));
+  } else {
+    draft ??= {agents: s.agents, days: s.days, money: s.money, population: {...s.population}};
+    const heads = v => { const all = Object.values(draft.population).reduce((a, b) => a + b, 0); return all ? Math.round(v / all * draft.agents) : 0; };
+    const recount = () => box.querySelectorAll('.jobs input').forEach(i => i.repaint());
+    const people = n => `${n} ${plural(n, 'человек', 'человека', 'человек')}`;
+    parts.push(
+      knob({id: 'w-agents', label: 'Жителей', value: draft.agents, min: s.agents_range[0], max: s.agents_range[1], step: 1, show: people, input: v => { draft.agents = v; recount(); }}),
+      knob({id: 'w-days', label: 'Сколько дней длится', value: draft.days, min: s.days_range[0], max: s.days_range[1], step: 1, show: n => `${n} ${plural(n, 'день', 'дня', 'дней')}`, input: v => { draft.days = v; }}),
+      knob({id: 'w-money', label: 'Деньги на старте', value: draft.money, min: s.money_range[0], max: s.money_range[1], step: .1, show: v => v === 1 ? 'как обычно' : `× ${comma(v)}`, input: v => { draft.money = v; }}),
+      h('section', {className: 'jobs'}, h('h3', {textContent: 'Профессии'}), ...Object.keys(s.population).map(p =>
+        knob({id: 'p-' + p, label: JOBS[p][0], value: draft.population[p], max: s.max_share, step: .01, show: v => v ? `около ${heads(v)}` : 'никого', input: v => { draft.population[p] = v; recount(); }}))),
+      h('div', {className: 'foot'}, h('p', {className: 'soft', textContent: 'Текущая лента исчезнет, её журнал останется в папке journals.'}),
+        h('button', {id: 'create', className: 'btn main', textContent: 'Создать мир', onclick: () => {
+          if (!Object.values(draft.population).some(Boolean)) { $('create').previousSibling.textContent = 'Все профессии на нуле. Добавьте хотя бы одну, чтобы в мире кто-то жил.'; return; }
+          send({command: 'tune', value: draft}); send({command: 'restart'}); draft = null; side(null);
+        }})));
+  }
+  box.replaceChildren(...parts); box.scrollTop = scroll;
+}
+$('toWorld').append(icon('world'), h('span', {className: 'word', textContent: 'Новый мир'})); $('toWorld').onclick = () => openSetup('world');
+$('toMechanics').append(icon('tune'), h('span', {className: 'word', textContent: 'Настройки'})); $('toMechanics').onclick = () => openSetup('mechanics');
+for (const [name, label, onclick] of [['left', 'Повернуть влево', () => city.turn(.5236)], ['right', 'Повернуть вправо', () => city.turn(-.5236)], ['minus', 'Дальше', () => city.zoom(.8)], ['plus', 'Ближе', () => city.zoom(1.25)], ['home', 'Весь город', () => city.reset()]]) {
+  const b = h('button', {className: 'icon', title: label, onclick}, icon(name)); b.setAttribute('aria-label', label); $('eye').append(b);
+}
+new ResizeObserver(() => { const edge = $('god').offsetTop + $('god').offsetHeight; city.margin(edge); $('stage').style.setProperty('--below', edge + 10 + 'px'); }).observe($('god'));
+if (!city.works) { $('eye').hidden = true; $('where').textContent = 'Город не нарисовать: браузеру нужен WebGL 2. Лента и управление работают.'; }
+
+const hourLasts = speed => { const s = 60 / speed; return s < 60 ? `${s} с` : `${s / 60} мин`; };
+const handle = {
+  snapshot(m) {
+    agents = new Map(m.agents.map(a => [a.id, a]));
+    posts = m.posts; byId = new Map(posts.map(p => [p.id, p])); clock = m.clock;
+    places = m.places; where = m.where;
+    city.load(m.agents, where);
+    if (person && !agents.has(person)) closePerson();
+    $('speeds').replaceChildren(h('span', {className: 'soft', textContent: 'час мира за'}), ...m.speeds.map(v => h('button', {className: 'btn', value: v, textContent: hourLasts(v), title: `Час мира за ${hourLasts(v)}`, onclick: () => send({command: 'speed', value: v})})));
+    $('weather').replaceChildren(...Object.entries(m.weather).map(([code, title]) => { const b = h('button', {className: 'btn', onclick: () => leverage('weather', code)}, icon(code), h('span', {textContent: title})); b.dataset.code = code; b.setAttribute('aria-label', title); return b; }));
+    $('laws').replaceChildren(...Object.entries(m.laws).map(([code, title]) => { const b = h('button', {className: 'btn', onclick: () => leverage('law', code)}, h('span', {textContent: title}), h('small')); b.dataset.code = code; return b; }));
+    drawnConditions = ''; settings = m.settings; drawSetup();
+    redraw(); drawTopics(); drawClock();
+  },
+  clock(m) { clock = m; drawClock(); },
+  settings(m) { settings = m.settings; if (tab === 'mechanics' && !$('setup').matches(':has(input:active)')) { const id = document.activeElement?.id; drawSetup(); if (id && !$('setup').hidden) $(id)?.focus({preventScroll: true}); } },
+  post(m) { addPost(m.post); },
+  move(m) { Object.assign(where, m.to); city.move(m.to); },
+  reach(m) { const p = byId.get(m.id); if (p) { city.touch(p, m.who); p.read = m.read; p.touched = m.touched; cards.get(m.id)?.count(); } },
+};
+function connect() {
+  socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  socket.onmessage = e => JSON.parse(e.data).forEach(m => handle[m.kind](m));
+  socket.onclose = () => { $('note').textContent = 'Связь с миром потеряна, подключаюсь снова'; setTimeout(connect, 1500); };
+}
+$('play').onclick = () => send({command: clock.paused ? 'play' : 'pause'});
+setInterval(() => { if (clock.t != null) drawTopics(); if (person && !clock.paused) drawPerson(); }, 1500);
+connect();
+}
+</script>
+</body>
+</html>

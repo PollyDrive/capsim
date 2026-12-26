@@ -44,3 +44,10 @@ professions:
   
   # Безработные - высокая восприимчивость из-за свободного времени
   Unemployed: { cluster: Other, count: 90, attributes: { financial_capability: [1, 2], trend_receptivity: [2.5, 4.5], social_status: [1, 2], energy_level: [2, 4], time_budget: [4, 5] } }
+
+  # Профессии со схемы проекта. Сколько их в мире, решает POPULATION в config/mechanics.yaml
+  Student: { cluster: Other, count: 0, attributes: { financial_capability: [1, 2], trend_receptivity: [3.0, 4.5], social_status: [1, 3], energy_level: [3, 5], time_budget: [3, 5] } }
+  Artisan: { cluster: Worker, count: 0, attributes: { financial_capability: [2, 4], trend_receptivity: [1.5, 3.5], social_status: [1, 3], energy_level: [3, 5], time_budget: [2, 4] } }
+  Marketer: { cluster: Social, count: 0, attributes: { financial_capability: [3, 5], trend_receptivity: [3.0, 5.0], social_status: [2, 4], energy_level: [3, 5], time_budget: [2, 4] } }
+  Athlete: { cluster: Other, count: 0, attributes: { financial_capability: [2, 4], trend_receptivity: [2.0, 3.5], social_status: [2, 4], energy_level: [4, 5], time_budget: [2, 4] } }
+  Fraudster: { cluster: Other, count: 0, attributes: { financial_capability: [1, 3], trend_receptivity: [2.0, 4.0], social_status: [2, 4], energy_level: [3, 5], time_budget: [3, 5] } }

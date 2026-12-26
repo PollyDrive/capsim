@@ -13,7 +13,11 @@ from enum import IntEnum
 import sys
 import random
 
+from ..common.mechanics import MECHANICS
+
 if TYPE_CHECKING:
+    from .person import Person
+    from .trend import Trend
     from ..engine.simulation_engine import SimulationEngine
 
 logger = logging.getLogger(__name__)
@@ -91,11 +95,14 @@ class BaseEvent(ABC):
 class PublishPostAction(BaseEvent):
     """Событие публикации поста агентом."""
     
-    def __init__(self, agent_id: UUID, topic: str, timestamp: float, trigger_trend_id: Optional[UUID] = None):
+    def __init__(self, agent_id: UUID, topic: str, timestamp: float, trigger_trend_id: Optional[UUID] = None,
+                 tone: float = 0.0):
         super().__init__(EventPriority.AGENT_ACTION, timestamp)
         self.agent_id = agent_id
         self.topic = topic
         self.trigger_trend_id = trigger_trend_id
+        self.tone = tone  # повод, который сдвигает тон: 0.4 = +40 п.п. к вдохновляющему
+        self.created_trend: Optional["Trend"] = None  # заполняется, если пост вышел
         
     def process(self, engine: "SimulationEngine") -> None:
         """
@@ -136,13 +143,11 @@ class PublishPostAction(BaseEvent):
             }, default=str))
             return
         
-        # v2.0: Применить затраты энергии за действие
-        # try:
-        #     from ..common.economic_balance import economic_balance_manager
-        #     energy_cost = economic_balance_manager.apply_energy_cost(agent, "post")
-        # except ImportError:
-        #     energy_cost = 0.0
-            
+        # Публикация стоит сил и времени. Статус автор получает позже, от читателей
+        from ..common.settings import action_config
+        cost = action_config.effects["POST"]
+        agent.apply_effects({name: cost[name] for name in ("energy_level", "time_budget")})
+
         # Создать новый тренд
         from ..domain.trend import Trend, CoverageLevel
         import random
@@ -170,30 +175,20 @@ class PublishPostAction(BaseEvent):
             coverage = CoverageLevel.LOW.value
         else:
             coverage = CoverageLevel.MIDDLE.value  # Middle по умолчанию
+        if engine.advertising_banned() and agent.profession in MECHANICS["ADVERTISING"]["professions"]:
+            coverage = CoverageLevel.LOW.value
+
+        # Влияние тратится на привлечение внимания; вернуть его могут читатели
+        agent.apply_effects({"social_status": -MECHANICS["ATTENTION_COST"][coverage]})
+        if agent.on_mind == self.topic.upper():
+            agent.on_mind = None
             
-        # ИСПРАВЛЕНИЕ: Проверяем является ли это ответом на существующий тренд
-        parent_trend_id = None
+        # Ответом считается только пост, написанный после прочтения чужого.
+        # Совпадение темы само по себе веткой не является.
+        parent_trend_id = self.trigger_trend_id
         
-        # Проверяем есть ли trigger_trend_id (это ответный пост)
-        if self.trigger_trend_id:  # ИСПРАВЛЕНИЕ: убираем hasattr, проверяем значение
-            parent_trend_id = self.trigger_trend_id
-        else:
-            # Ищем последний активный тренд той же темы (возможный parent)
-            # Только если это НЕ seed пост (т.е. есть активные тренды с interactions > 0)
-            active_trends_same_topic = [
-                trend for trend in engine.active_trends.values()
-                if (trend.topic == self.topic and 
-                    trend.originator_id != agent.id and
-                    trend.total_interactions > 0)
-            ]
-            
-            if active_trends_same_topic:
-                # Это ответный пост - берем самый активный тренд как родительский
-                parent_trend = max(active_trends_same_topic, key=lambda t: t.total_interactions)
-                parent_trend_id = parent_trend.trend_id
-        
-        # v1.9: Случайное присвоение sentiment (50/50) согласно ТЗ v1.9
-        sentiment = random.choice(["Positive", "Negative"])
+        parent = engine.active_trends.get(str(parent_trend_id)) if parent_trend_id else None
+        sentiment = engine.choose_sentiment(self.topic, agent, parent, self.tone)
         
         new_trend = Trend.create_from_action(
             topic=self.topic,
@@ -202,11 +197,12 @@ class PublishPostAction(BaseEvent):
             base_virality=base_virality,
             coverage_level=coverage,
             parent_id=parent_trend_id,  # ИСПРАВЛЕНИЕ: Используем parent_trend_id
-            sentiment=sentiment  # v1.9: Добавляем случайный sentiment
+            sentiment=sentiment
         )
         
         # Добавить тренд в активные тренды
         engine.active_trends[str(new_trend.trend_id)] = new_trend
+        self.created_trend = new_trend
         
         # ИСПРАВЛЕНИЕ: Сохранить тренд в базу данных
         engine.add_to_batch_update({
@@ -218,6 +214,7 @@ class PublishPostAction(BaseEvent):
             "base_virality_score": new_trend.base_virality_score,
             "coverage_level": new_trend.coverage_level,
             "sentiment": new_trend.sentiment,
+            "parent_trend_id": new_trend.parent_trend_id,
             "timestamp": self.timestamp
         })
         
@@ -272,17 +269,26 @@ class PublishPostAction(BaseEvent):
 
 class EnergyRecoveryEvent(BaseEvent):
     """Event для восстановления энергии агентов."""
+
+    INTERVAL_MIN = 20.0
     
     def __init__(self, timestamp: float):
         super().__init__(EventPriority.ENERGY_RECOVERY, timestamp)
     
     def process(self, engine: "SimulationEngine") -> None:
         """Execute energy recovery for all agents."""
-        # v1.9: passive recovery rebalance — 0.12 every 5 sim-minutes
-        recovery_amount = 0.12
+        # v1.9: passive recovery rebalance
+        recovery_amount = 0.12 * engine.recovery_factor()
         self.recovered_agent_ids: list[str] = []  # For logging into events table
 
+        from capsim.common.settings import action_config
+
         for agent in engine.agents:
+            # Усталость от ленты проходит: восприимчивость тянется к личной норме
+            gap = agent.baseline_receptivity - agent.trend_receptivity
+            agent.trend_receptivity += gap * action_config.receptivity["recovery_rate"]
+            agent.calm_down()
+
             if agent.energy_level < 5:
                 old_energy = agent.energy_level
                 agent.energy_level = min(5, agent.energy_level + recovery_amount)
@@ -304,7 +310,7 @@ class EnergyRecoveryEvent(BaseEvent):
                     })
         
         # ИСПРАВЛЕНИЕ: Проверяем время окончания симуляции перед планированием следующего события
-        next_timestamp = self.timestamp + 5
+        next_timestamp = self.timestamp + self.INTERVAL_MIN
         if engine.should_schedule_future_event(next_timestamp):
             next = EnergyRecoveryEvent(next_timestamp)
             engine.add_event(next, EventPriority.ENERGY_RECOVERY, next_timestamp)
@@ -452,7 +458,9 @@ class NightRecoveryEvent(BaseEvent):
         }
         
         for agent in engine.agents:
-            changes = economic_balance_manager.perform_night_recovery(agent)
+            before = {name: getattr(agent, name) for name in
+                      ("time_budget", "energy_level", "financial_capability", "social_status")}
+            changes = economic_balance_manager.perform_night_recovery(agent, engine.income_factor())
             if changes:
                 recovery_count += 1
                 
@@ -461,11 +469,11 @@ class NightRecoveryEvent(BaseEvent):
                     if attr_name in total_changes:
                         total_changes[attr_name] += delta
                     
-                    # Пропускаем служебные поля
-                    if attr_name in ["daily_expenses"]:
+                # В историю идёт итог ночи: доход и расходы меняют одни и те же деньги
+                for attr_name, old_value in before.items():
+                    delta = getattr(agent, attr_name) - old_value
+                    if not delta:
                         continue
-                        
-                    old_value = getattr(agent, attr_name) - delta
                     engine.add_to_batch_update({
                         "type": "attribute_history",
                         "person_id": agent.id,
@@ -557,6 +565,7 @@ class PurchaseAction(BaseEvent):
         super().__init__(EventPriority.AGENT_ACTION, timestamp)
         self.agent_id = agent_id
         self.purchase_level = purchase_level  # L1, L2, L3
+        self.item: Optional[str] = None  # что именно купил
     
     def process(self, engine: "SimulationEngine") -> None:
         """Execute purchase action согласно ТЗ v1.9 + v2.0 economic model."""
@@ -603,6 +612,7 @@ class PurchaseAction(BaseEvent):
         agent.purchases_today += 1
         agent.actions_today += 1  # ИСПРАВЛЕНИЕ: Увеличиваем счетчик всех действий
         agent.last_purchase_ts[self.purchase_level] = self.timestamp
+        self._pick_item(agent, engine)
         
         # v2.0: Отслеживаем изменение социального статуса для экономической модели
         try:
@@ -708,12 +718,30 @@ class PurchaseAction(BaseEvent):
         }, default=str))
 
 
+    def _pick_item(self, agent: "Person", engine: "SimulationEngine") -> None:
+        """Решает, что именно куплено и захочется ли этим поделиться."""
+        good = random.choice(MECHANICS["GOODS"][self.purchase_level])
+        self.item = good["item"]
+        agent.desire = 0.0
+        topic = good.get("topic")
+        if not topic:
+            return
+        agent.on_mind = topic
+        show_off = MECHANICS["SHOW_OFF"]
+        when = self.timestamp + random.uniform(10.0, 40.0)
+        if (self.purchase_level == show_off["level"] and random.random() < show_off["chance"]
+                and engine.should_schedule_future_event(when)):
+            post = PublishPostAction(self.agent_id, topic, when, tone=show_off["tone"])
+            engine.add_event(post, post.priority, when)
+
+
 class SelfDevAction(BaseEvent):
     """v1.8: Event для саморазвития агентов."""
     
     def __init__(self, agent_id: UUID, timestamp: float):
         super().__init__(EventPriority.AGENT_ACTION, timestamp)
         self.agent_id = agent_id
+        self.virtue: Optional[str] = None  # education, sport, spiritual, art
     
     def process(self, engine: "SimulationEngine") -> None:
         """Execute self-development action согласно ТЗ v1.8 + v2.0 economic model."""
@@ -731,7 +759,13 @@ class SelfDevAction(BaseEvent):
             energy_cost = 0.0
             
         # Получаем эффекты саморазвития согласно ТЗ v1.8
-        effects = action_config.effects["SELF_DEV"]
+        effects = dict(action_config.effects["SELF_DEV"])
+        self.virtue = agent.choose_virtue()
+        virtue = MECHANICS["VIRTUES"][self.virtue]
+        for name, delta in virtue["effects"].items():
+            effects[name] = effects.get(name, 0.0) + delta
+        agent.inspiration, agent.inspired_by = 0.0, None
+        agent.on_mind = random.choice(virtue["topics"])
         
         # Применяем эффекты к агенту
         agent.apply_effects(effects)
@@ -856,63 +890,23 @@ class SaveDailyTrendEvent(BaseEvent):
         }, default=str))
 
 
-class LawEvent(BaseEvent):
-    """Внешнее событие изменения законодательства."""
-    
-    def __init__(self, timestamp: float, law_type: str, impact_factor: float):
-        super().__init__(EventPriority.LAW, timestamp)
-        self.law_type = law_type
-        self.impact_factor = impact_factor
-        
-    def process(self, engine: "SimulationEngine") -> None:
-        """
-        Обрабатывает законодательные изменения.
-        
-        Влияет на всех агентов симуляции.
-        """
-        # TODO: Implement law impact processing
-        logger.info(json.dumps({
-            "event": "law_event_processed",
-            "law_type": self.law_type,
-            "impact_factor": self.impact_factor,
-            "affected_agents": len(engine.agents),
-            "timestamp": self.timestamp
-        }, default=str))
-
-
-class WeatherEvent(BaseEvent):
-    """Внешнее событие изменения погодных условий."""
-    
-    def __init__(self, timestamp: float, weather_type: str, severity: float):
-        super().__init__(EventPriority.WEATHER, timestamp)
-        self.weather_type = weather_type
-        self.severity = severity
-        
-    def process(self, engine: "SimulationEngine") -> None:
-        """
-        Обрабатывает влияние погодных условий на агентов.
-        """
-        # TODO: Implement weather impact processing
-        logger.info(json.dumps({
-            "event": "weather_event_processed",
-            "weather_type": self.weather_type,
-            "severity": self.severity,
-            "timestamp": self.timestamp
-        }, default=str))
-
-
 class TrendInfluenceEvent(BaseEvent):
     """Событие распространения влияния тренда."""
     
-    def __init__(self, timestamp: float, trend_id: UUID):
+    def __init__(self, timestamp: float, trend_id: UUID, reply_boost: float = 1.0):
         super().__init__(EventPriority.TREND, timestamp)
         self.trend_id = trend_id
+        self.reply_boost = reply_boost  # во сколько раз охотнее отвечают на запись города
+        self.victims: dict[UUID, float] = {}  # у кого мошенник выманил деньги и сколько
+        self.readers: dict[UUID, bool] = {}  # кто прочитал -> попало ли в интересы
 
     # -------------------- v1.9 helpers --------------------
     @staticmethod
-    def _calculate_reader_effects(sentiment: str, aligned: bool, agent_profession: str = None, engine=None) -> dict[str, float]:
+    def _calculate_reader_effects(sentiment: str, aligned: bool, agent: "Person") -> dict[str, float]:
         """Return attribute deltas based on sentiment matrix from tech_v1.9 with professional differentiation."""
         
+        agent_profession = agent.profession
+
         # Профессиональные множители для trend_receptivity (увеличены для более активных изменений)
         profession_multipliers = {
             "Blogger": 1.8,      # очень высокая восприимчивость
@@ -945,8 +939,6 @@ class TrendInfluenceEvent(BaseEvent):
         profession_multiplier = profession_multipliers.get(agent_profession, 1.0)
         
         # Добавляем влияние социального статуса (высокий статус = больше влияния трендов)
-        # Получаем агента для доступа к его атрибутам
-        agent = next((a for a in engine.agents if a.profession == agent_profession), None)
         social_status_multiplier = 1.0
         if agent:
             # Социальный статус влияет на восприимчивость к трендам
@@ -964,7 +956,10 @@ class TrendInfluenceEvent(BaseEvent):
             elif sentiment == "Negative" and agent.financial_capability <= 2.0:
                 social_status_multiplier *= 1.1  # бедные более восприимчивы к негативным трендам
         
-        receptivity_delta = base_receptivity_delta * profession_multiplier * social_status_multiplier
+        # Чем ближе к краю шкалы, тем слабее сдвиг: одна новость не выжигает человека до нуля
+        receptivity = float(agent.trend_receptivity)
+        headroom = (5.0 - receptivity if base_receptivity_delta > 0 else receptivity) / 5.0
+        receptivity_delta = base_receptivity_delta * profession_multiplier * social_status_multiplier * headroom
         
         # Защита от NaN
         if math.isnan(receptivity_delta) or math.isinf(receptivity_delta):
@@ -995,6 +990,19 @@ class TrendInfluenceEvent(BaseEvent):
             "trend_receptivity": receptivity_delta,
             "energy_level": energy_delta,
         }
+
+    def _try_to_deceive(self, reader: "Person", changes: dict[str, float]) -> None:
+        """Доверчивый читатель может отдать мошеннику часть денег и потерять доверие к ленте."""
+        spec = MECHANICS["FRAUD"]
+        if reader.profession in spec["professions"] or reader.trend_receptivity < spec["gullible_from"]:
+            return
+        loss = float(reader.financial_capability) * spec["share"]
+        if loss <= 0 or random.random() >= spec["chance"]:
+            return
+        self.victims[reader.id] = loss
+        changes["financial_capability"] = -loss
+        changes["trend_receptivity"] += spec["receptivity"]
+        reader.feed_mood = -1.0
 
     # v1.9: aggregated effect for the author (PostEffect)
     @staticmethod
@@ -1072,7 +1080,12 @@ class TrendInfluenceEvent(BaseEvent):
         influenced_agents_count = 0
         
         # ИСПРАВЛЕНИЕ: Радикально уменьшаем вероятность ответа, чтобы остановить лавину
-        likeliness_to_respond = 0.1  # было 0.2
+        likeliness_to_respond = 0.1 * self.reply_boost
+
+        author = engine.find_agent(trend.originator_id) if trend.originator_id else None
+        author_job = author.profession if author else None
+        is_ad = author_job in MECHANICS["ADVERTISING"]["professions"] and not engine.advertising_banned()
+        is_fraud = author_job in MECHANICS["FRAUD"]["professions"]
         
         for agent in potential_audience:
             if agent.id == trend.originator_id:
@@ -1103,7 +1116,10 @@ class TrendInfluenceEvent(BaseEvent):
                     aligned = interest_value > 3.0
 
                 # Рассчитываем дельты по новой матрице с учетом профессии
-                attribute_changes = self._calculate_reader_effects(trend.sentiment, aligned, agent.profession, engine)
+                attribute_changes = self._calculate_reader_effects(trend.sentiment, aligned, agent)
+                agent.absorb_post(trend.topic, trend.sentiment, aligned, is_ad)
+                if is_fraud:
+                    self._try_to_deceive(agent, attribute_changes)
 
                 logger.debug(json.dumps({
                     "event": "trend_receptivity_delta_calculated",
@@ -1124,59 +1140,9 @@ class TrendInfluenceEvent(BaseEvent):
                 }
                 update_states.append(update_state)
                 
-                # Применяем изменения к агенту
-                old_receptivity = agent.trend_receptivity - attribute_changes.get("trend_receptivity", 0.0)
-                agent.update_state(attribute_changes)
-                
-                # Логируем изменение trend_receptivity для отслеживания
-                if attribute_changes.get("trend_receptivity", 0.0) != 0.0:
-                    delta = agent.trend_receptivity - old_receptivity
-                    
-                    # Сохраняем изменения trend_receptivity с очень низкой частотой (в 50-100 раз реже)
-                    # Только критически значительные изменения (|delta| >= 0.8) или с вероятностью 0.02%
-                    should_save = abs(delta) >= 0.8 or random.random() < 0.0002
-                    
-                    if should_save:
-                        logger.info(json.dumps({
-                            "event": "trend_receptivity_changed",
-                            "agent_id": str(agent.id),
-                            "profession": agent.profession,
-                            "trend_id": str(trend.trend_id),
-                            "trend_sentiment": trend.sentiment,
-                            "aligned": aligned,
-                            "old_receptivity": round(old_receptivity, 3),
-                            "new_receptivity": round(agent.trend_receptivity, 3),
-                            "delta": round(delta, 3),
-                            "reason": "TrendInfluence",
-                            "timestamp": self.timestamp,
-                            "saved": True
-                        }, default=str))
-                        
-                        # Сохраняем изменение trend_receptivity в историю
-                        engine.add_to_batch_update({
-                            "type": "history",
-                            "simulation_id": engine.simulation_id,
-                            "person_id": agent.id,
-                            "attribute_name": "trend_receptivity",
-                            "old_value": old_receptivity,
-                            "new_value": agent.trend_receptivity,
-                            "delta": delta,
-                            "change_timestamp": self.timestamp,
-                            "reason": "TrendInfluence",
-                            "source_trend_id": trend.trend_id
-                        })
-                    else:
-                        # Логируем пропущенное изменение для статистики
-                        logger.debug(json.dumps({
-                            "event": "trend_receptivity_change_skipped",
-                            "agent_id": str(agent.id),
-                            "delta": round(delta, 3),
-                            "reason": "below_threshold",
-                            "timestamp": self.timestamp
-                        }, default=str))
-                
                 # Добавляем взаимодействие с трендом
                 trend.add_interaction()
+                self.readers[agent.id] = aligned
                 influenced_agents_count += 1
                 
                 # ИСПРАВЛЕНИЕ: Добавляем обновление тренда в batch
@@ -1233,12 +1199,15 @@ class TrendInfluenceEvent(BaseEvent):
         # --------------- PostEffect для автора ----------------
         author_effect_update = self._calculate_author_post_effect(trend.originator_id, trend, update_states, self.timestamp)
         if author_effect_update:
-            # Применяем изменения к автору в памяти
-            author = next((a for a in engine.agents if a.id == trend.originator_id), None)
-            if author:
-                author.update_state(author_effect_update["attribute_changes"])
-
             update_states.append(author_effect_update)
+        if self.victims:
+            update_states.append({
+                "agent_id": author.id,
+                "attribute_changes": {"financial_capability": sum(self.victims.values())},
+                "reason": "Fraud",
+                "source_trend_id": trend.trend_id,
+                "timestamp": self.timestamp,
+            })
 
         # Пакетная обработка updatestate (читатели + автор)
         if update_states:
@@ -1334,10 +1303,7 @@ class SelfDevelopmentInfluenceEvent(BaseEvent):
                 "timestamp": self.timestamp
             }
             
-            # Применяем изменения к агенту в памяти
-            agent.update_state(attribute_changes)
-            
-            # Обрабатываем через движок
+            # Движок сам применяет изменения к агенту и пишет историю
             engine._process_update_state_batch([update_state])
             
             logger.info(json.dumps({
@@ -1349,23 +1315,7 @@ class SelfDevelopmentInfluenceEvent(BaseEvent):
                 "new_receptivity": agent.trend_receptivity,
                 "timestamp": self.timestamp
             }, default=str))
-            
-            # Сохраняем изменение trend_receptivity в историю с очень низкой частотой (в 100-200 раз реже)
-            if receptivity_delta != 0.0 and random.random() < 0.005:
-                old_receptivity = agent.trend_receptivity - receptivity_delta
-                engine.add_to_batch_update({
-                    "type": "history",
-                    "simulation_id": engine.simulation_id,
-                    "person_id": agent.id,
-                    "attribute_name": "trend_receptivity",
-                    "old_value": old_receptivity,
-                    "new_value": agent.trend_receptivity,
-                    "delta": receptivity_delta,
-                    "change_timestamp": self.timestamp,
-                    "reason": "SelfDevelopment",
-                    "source_trend_id": None
-                })
-    
+
     def _count_recent_selfdev_actions(self, engine, agent_id: UUID, current_time: float) -> int:
         """Подсчитывает количество действий саморазвития за последние 24 часа."""
         # ИСПРАВЛЕНИЕ: Упрощенная логика для избежания зависания

@@ -146,9 +146,9 @@ class TestV18Features:
         post_effects = action_config.effects["POST"]
         person.apply_effects(post_effects)
         
-        assert person.energy_level == 2.8  # 3.0 - 0.20
+        assert person.energy_level == 2.5  # 3.0 - 0.50
         assert person.social_status == 1.55  # 1.5 + 0.05
-        assert person.time_budget == 2.5  # 2.5 - 0.15 = 2.35, rounded to 2.5
+        assert person.time_budget == 2.35  # 2.5 - 0.15
         
         # Test boundary limits
         person.energy_level = 0.2

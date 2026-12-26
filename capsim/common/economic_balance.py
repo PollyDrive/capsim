@@ -147,7 +147,8 @@ class EconomicBalanceManager:
             
         # Базовый доход = начальная финансовая способность × коэффициент профессии
         profession_coeff = self.config.income_coefficients.get(person.profession, 0.0)
-        financial_capability = person.financial_capability or 0.0
+        # Именно начальная: иначе обедневший человек никогда не заработает снова
+        financial_capability = person.baseline_finance or 0.0
         social_status = person.social_status or 0.0
         
         base_income = financial_capability * profession_coeff
@@ -232,12 +233,13 @@ class EconomicBalanceManager:
         
         return total_cost
     
-    def perform_night_recovery(self, person: "Person") -> Dict[str, float]:
+    def perform_night_recovery(self, person: "Person", income_factor: float = 1.0) -> Dict[str, float]:
         """
         Выполняет ночное восстановление ресурсов агента.
         
         Args:
             person: Агент
+            income_factor: Во сколько раз законы изменили доход
             
         Returns:
             Словарь с примененными изменениями
@@ -269,7 +271,7 @@ class EconomicBalanceManager:
         if status_delta > 0 and hasattr(person, 'actions_today') and person.actions_today >= 3:
             income = self.calculate_daily_income(person)
             financial_bonus = self.config.night_recovery.get("financial_bonus", 1.0)
-            total_income = income * financial_bonus
+            total_income = income * financial_bonus * income_factor
             
             old_financial = person.financial_capability or 0.0
             person.financial_capability = old_financial + total_income
@@ -281,6 +283,15 @@ class EconomicBalanceManager:
         person.financial_capability = max(0.0, old_financial - expenses)
         changes["daily_expenses"] = old_financial - person.financial_capability
         
+        person.financial_capability = min(5.0, person.financial_capability)
+
+        # Слава и позор забываются: статус возвращается к привычному
+        fading = self.config.night_recovery.get("status_fading", 0.0)
+        status_change = ((person.baseline_status or 0.0) - (person.social_status or 0.0)) * fading
+        if status_change:
+            person.social_status = (person.social_status or 0.0) + status_change
+            changes["social_status"] = status_change
+
         # 5. Сброс дневных счетчиков
         if hasattr(person, 'purchases_today'):
             person.purchases_today = 0
