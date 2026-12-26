@@ -11,7 +11,7 @@ from typing import Any, Deque, Dict, Iterator, List, Optional, Set
 from ..common.topic_mapping import get_all_topic_codes
 from ..common.time_utils import convert_sim_time_to_human, get_simulation_day
 from ..db.memory_repository import InMemoryRepository
-from ..domain.politics import CAMPS, main_camp
+from ..domain.politics import CAMPS, agenda, main_camp
 from ..domain.schedule import SHORT_DAY, SLEEP, activity
 from ..domain.world_events import CATALOG, CityNewsEvent, ConditionEndEvent, LawEvent, WeatherEvent
 from ..engine.journal import Journal
@@ -32,14 +32,16 @@ SPEEDS = (0.25, 1.0, 5.0, 30.0)
 MAX_SLEEP_SEC = 0.1
 CLOCK_PERIOD_SEC = 0.25
 SNAPSHOT_POSTS = 200
+SNAPSHOT_PURCHASES = 60
 TIMELINE_LENGTH = 300
 VIEWER_QUEUE_SIZE = 5000
 MAX_NEWS_LENGTH = 280
+ECHO_MIN = 240.0  # за сколько минут до и после новости сравнивают тон ленты
 KEEPER_PERIOD_SEC = 1.0
 SAVE_PERIOD_SEC = 30.0
 SAVE_SHARE = 0.005  # на время сохранения мир замирает: большие миры сохраняются реже
 # Из чего состоит мир: всё это переживает перезапуск сервера вместе с движком
-SAVED = ("agents", "posts", "timelines", "where", "asleep", "_habits", "_errands", "authors", "_slots", "hall",
+SAVED = ("agents", "posts", "timelines", "where", "asleep", "_habits", "_errands", "authors", "_slots", "hall", "market", "purchases",
          "now", "status", "_waiting", "chronicle", "break_left", "speed", "said", "pins")
 REMOVED_TEXT = "Хозяин мира убрал эту новость."
 
@@ -65,6 +67,7 @@ JOB_NAMES = {
 
 ACTION_LABELS = {"PurchaseAction": "purchase", "SelfDevAction": "selfdev"}
 DAY_LABELS = {"WakeUpEvent": "wake", "PaydayEvent": "payday"}
+READ_LABELS = {"touched", "read", "scammed"}
 
 Message = Dict[str, Any]
 
@@ -105,6 +108,8 @@ class World:
         self.authors: Dict[str, Dict[str, str]] = {}  # условие -> бог, который его вызвал
         self._slots: Dict[str, str] = {}  # новость -> её условие
         self.hall: Optional[Dict[str, Any]] = None  # казна, мэр, выборы
+        self.market: Dict[str, Any] = {}  # лавки и завод
+        self.purchases: Deque[Dict[str, Any]] = deque(maxlen=SNAPSHOT_PURCHASES)
         self.now = 0.0
         self.status = "running"
         self.chronicle = Chronicle()
@@ -438,6 +443,9 @@ class World:
         if record.get("hall"):
             self.hall = record["hall"]
             self._broadcast({"kind": "hall", "hall": self.hall})
+        if record.get("market"):
+            self.market.update(record["market"])
+            self._broadcast({"kind": "market", "market": record["market"]})
         if record["type"] == "start":
             for number, agent in enumerate(record["agents"]):
                 self.agents[agent["id"]] = {**agent, "posts": 0, "manner": manner_of(agent["id"], agent["profession"])}
@@ -461,11 +469,23 @@ class World:
         elif "readers" in record:
             self._on_read(record)
         elif record["type"] in DAY_LABELS:
-            self._remember(record["agent_id"], record, DAY_LABELS[record["type"]])
+            self._remember(record["agent_id"], record, DAY_LABELS[record["type"]],
+                           payer=record.get("payer"), short=record.get("short"))
         elif record["type"] in ACTION_LABELS and record["agent_id"] in record["changes"]:
             self._remember(record["agent_id"], record, ACTION_LABELS[record["type"]],
-                           level=record.get("purchase_level"), item=record.get("item"), virtue=record.get("virtue"))
+                           level=record.get("purchase_level"), item=record.get("item"), virtue=record.get("virtue"),
+                           price=record.get("price"), shop=record.get("shop"), because=record.get("because"))
             self._send_to(record["agent_id"], errand_place(record))
+            if "item" in record:
+                self._on_purchase(record)
+
+    def _on_purchase(self, record: Dict[str, Any]) -> None:
+        advert = self.posts.get(record.get("because"))
+        if advert:
+            advert["sold"] += 1
+        purchase = {key: record.get(key) for key in ("seq", "t", "clock", "agent_id", "item", "price", "shop", "because")}
+        self.purchases.append(purchase)
+        self._broadcast({"kind": "purchase", "purchase": purchase, "sold": advert["sold"] if advert else 0})
 
     def _on_post(self, record: Dict[str, Any]) -> None:
         raw = record["post"]
@@ -496,6 +516,9 @@ class World:
                 raw["id"], raw["topic"], raw["sentiment"], author["profession"], reply_to,
                 author["manner"], self.said),
             "purpose": raw.get("purpose"),
+            "why": city.get("why") if city else None,
+            "fee": record.get("fee"),
+            "sold": 0,
             "by_claude": False,
             "parent": {
                 "id": parent["id"],
@@ -763,6 +786,8 @@ class World:
             "laws": {code: spec["title"] for code, spec in CATALOG["LAWS"].items()},
             "camps": {code: camp["title"] for code, camp in CAMPS.items()},
             "hall": self.hall,
+            "market": self.market,
+            "purchases": list(self.purchases),
             "speeds": SPEEDS,
             "settings": self.tuning.describe(),
             "places": PLACES,
@@ -784,14 +809,52 @@ class World:
         timeline = []
         for item in reversed(self.timelines[agent_id]):
             post = self.posts.get(item.get("post_id"))
+            cause = self.posts.get(item.get("because"))
             timeline.append({
                 **item,
                 "text": post["text"] if post else None,
                 "author_id": post["author_id"] if post else None,
+                "purpose": post["purpose"] if post else None,
+                "cause": {"text": cause["text"], "author_id": cause["author_id"]} if cause else None,
             })
         person = next((p for p in self._engine.agents if str(p.id) == agent_id), None)
         politics = {"camp": main_camp(person), "trust": round(person.trust, 2)} if person else None
-        return {**agent, "manner": MANNERS[agent["manner"]]["title"], "doing": self._doing(agent_id), "politics": politics, "timeline": timeline}
+        wish = person.wish if person else None
+        return {**agent, "manner": MANNERS[agent["manner"]]["title"], "doing": self._doing(agent_id), "politics": politics, "timeline": timeline,
+                "wish": {"item": wish.item, "shop": self.market[wish.shop]["title"]} if wish else None}
+
+    def trace(self, post_id: str) -> Optional[Dict[str, Any]]:
+        """След поста: что он изменил в каждом читателе и что они после этого сделали."""
+        post = self.posts.get(post_id)
+        if not post or any(waiting["id"] == post_id for waiting in self._waiting):
+            return None
+        hidden = {p["id"] for p in self._waiting}
+        answered = {p["author_id"] for p in self.posts.values()
+                    if p["parent"] and p["parent"]["id"] == post_id and p["id"] not in hidden}
+        people = []
+        for agent_id, timeline in self.timelines.items():
+            read = next((item for item in timeline if item.get("post_id") == post_id and item["what"] in READ_LABELS), None)
+            deeds = [{key: item.get(key) for key in ("what", "day", "clock", "item", "virtue", "shop", "price")}
+                     for item in timeline if item.get("because") == post_id]
+            if read or deeds:
+                people.append({"id": agent_id, "what": read["what"] if read else "read", "changes": read["changes"] if read else {},
+                               "answered": agent_id in answered, "deeds": deeds})
+        people.sort(key=lambda p: (-len(p["deeds"]) - p["answered"], p["what"] == "read"))
+        return {"id": post_id, "people": people, "echo": self._echo(post) if post["city"] else None}
+
+    def _echo(self, post: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Как новость города сдвинула тон ленты: доля тревожных постов на её тему до и после."""
+        def worried(start: float, end: float) -> Optional[float]:
+            tones = [p["sentiment"] for p in self.posts.values()
+                     if p["author_id"] and not p["purpose"] and p["topic"] == post["topic"] and start < p["t"] <= end]
+            return round(tones.count("Negative") / len(tones), 2) if len(tones) >= 3 else None
+
+        before, after = worried(post["t"] - ECHO_MIN, post["t"]), worried(post["t"], post["t"] + ECHO_MIN)
+        return {"before": before, "after": after} if before is not None and after is not None else None
+
+    def agenda(self) -> List[Dict[str, Any]]:
+        """Какие законы город просит сейчас и насколько сильно."""
+        return agenda(self._engine) if self._engine else []
 
     def _pinned(self) -> List[Dict[str, Any]]:
         hidden = {post["id"] for post in self._waiting}

@@ -170,10 +170,11 @@ class LawEvent(_CatalogEvent):
 
     kind, section = "law", "LAWS"
 
-    def __init__(self, timestamp: float, law_type: str, impact_factor: float = 1.0, signed: str = ""):
+    def __init__(self, timestamp: float, law_type: str, impact_factor: float = 1.0, signed: str = "", why: str = ""):
         super().__init__(timestamp, law_type, impact_factor, EventPriority.LAW)
         self.law_type = law_type
         self.impact_factor = impact_factor
+        self.why = why  # что в городе привело к этому закону
         if signed:
             self.text = f"{self.text} {signed}"
 

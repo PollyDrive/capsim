@@ -3,7 +3,7 @@ Events - классы событий для дискретно-событийн�
 """
 
 from abc import ABC, abstractmethod
-from typing import Optional, TYPE_CHECKING
+from typing import Any, Dict, Optional, TYPE_CHECKING
 from uuid import UUID, uuid4
 from dataclasses import dataclass
 import json
@@ -107,6 +107,8 @@ class PublishPostAction(BaseEvent):
         self.purpose: Optional[str] = None
         self.sentiment: Optional[str] = None  # заранее известный тон
         self.tone = tone  # повод, который сдвигает тон: 0.4 = +40 п.п. к вдохновляющему
+        self.boost = 0.0  # прибавка к виральности
+        self.ad: Optional[str] = None  # лавка, которую рекламирует пост
         self.created_trend: Optional["Trend"] = None  # заполняется, если пост вышел
         
     def process(self, engine: "SimulationEngine") -> None:
@@ -176,6 +178,8 @@ class PublishPostAction(BaseEvent):
             0.5  # Базовый минимум
         )
         
+        base_virality = min(5.0, base_virality + self.boost)
+
         # Уровень охвата теперь зависит от социального статуса (v1.10 tweak)
         if agent.social_status >= 4.0:
             coverage = CoverageLevel.HIGH.value
@@ -183,8 +187,8 @@ class PublishPostAction(BaseEvent):
             coverage = CoverageLevel.LOW.value
         else:
             coverage = CoverageLevel.MIDDLE.value  # Middle по умолчанию
-        if engine.advertising_banned() and agent.profession in MECHANICS["ADVERTISING"]["professions"]:
-            coverage = CoverageLevel.LOW.value
+        if self.ad and coverage == CoverageLevel.LOW.value:
+            coverage = CoverageLevel.MIDDLE.value  # показы куплены
 
         # Влияние тратится на привлечение внимания; вернуть его могут читатели
         agent.apply_effects({"social_status": -MECHANICS["ATTENTION_COST"][coverage]})
@@ -209,7 +213,7 @@ class PublishPostAction(BaseEvent):
             parent_id=parent_trend_id,  # ИСПРАВЛЕНИЕ: Используем parent_trend_id
             sentiment=sentiment
         )
-        new_trend.speech, new_trend.purpose = self.speech, self.purpose
+        new_trend.speech, new_trend.purpose, new_trend.ad = self.speech, self.purpose, self.ad
         
         new_trend.posted_at = self.timestamp
         if parent and parent.originator_id != self.agent_id:
@@ -400,7 +404,10 @@ class WakeUpEvent(_PersonalEvent):
 
     def happen(self, agent: "Person", engine: "SimulationEngine") -> None:
         from ..common.economic_balance import economic_balance_manager
-        economic_balance_manager.start_day(agent, engine.hall.spend(economic_balance_manager.benefit(agent)))
+        benefit = engine.hall.spend(economic_balance_manager.benefit(agent))
+        before = float(agent.financial_capability) + benefit
+        economic_balance_manager.start_day(agent, benefit)
+        engine.market.feed(agent, before - float(agent.financial_capability))
 
         slept_since = schedule.last_bed(agent.routine, self.timestamp)
         for trend in missed(agent, engine.active_trends.values(), slept_since):
@@ -414,14 +421,19 @@ class WakeUpEvent(_PersonalEvent):
 
 
 class PaydayEvent(_PersonalEvent):
-    """Смена кончилась: платят за отработанные часы."""
+    """Смена кончилась: платят за отработанные часы. Кто именно платит, зависит от работы."""
+
+    def __init__(self, timestamp: float, agent_id: UUID):
+        super().__init__(timestamp, agent_id)
+        self.payer: Optional[str] = None  # лавка или завод
+        self.short: Optional[float] = None  # сколько не доплатили
 
     def happen(self, agent: "Person", engine: "SimulationEngine") -> None:
         from ..common.economic_balance import economic_balance_manager
         whole = schedule.paid_minutes(agent.routine, engine.short_day())
         share = agent.worked / whole if whole else 0.0
         agent.worked = 0.0
-        gross = economic_balance_manager.wage(agent, share) * MECHANICS["WORK"]["pay"]
+        gross = self._earn(agent, engine, economic_balance_manager.wage(agent, share) * MECHANICS["WORK"]["pay"])
         if not gross:
             return
         # Надбавку по закону платит казна, сколько сможет, а налог возвращается в неё
@@ -430,6 +442,26 @@ class PaydayEvent(_PersonalEvent):
         tax = (gross + bonus) * engine.hall.tax_rate(engine)
         agent.apply_effects({"financial_capability": gross + bonus - tax})
         engine.hall.treasury += tax
+
+    def _earn(self, agent: "Person", engine: "SimulationEngine", wage: float) -> float:
+        """Продавцу платит лавка, рабочему завод, хозяину достаётся прибыль, остальным платят как раньше."""
+        from .market import MARKET
+        market = engine.market
+        shop = market.shop_of(agent)
+        if shop:
+            self.payer = shop.title
+            return market.profit(agent, shop, engine.hall.tax_rate(engine))
+        if agent.profession in MARKET["FACTORY"]["staff"]:
+            self.payer, paid = "Завод", market.pay_worker(wage)
+        else:
+            shop = market.employer(agent)
+            if not shop:
+                return wage
+            self.payer = shop.title
+            paid = market.pay_clerk(agent, shop, wage)
+        if wage - paid > 0.05:
+            self.short = round(wage - paid, 2)
+        return paid
 
 
 class PurchaseAction(BaseEvent):
@@ -440,6 +472,9 @@ class PurchaseAction(BaseEvent):
         self.agent_id = agent_id
         self.purchase_level = purchase_level  # L1, L2, L3
         self.item: Optional[str] = None  # что именно купил
+        self.price: Optional[float] = None
+        self.shop: Optional[str] = None  # где
+        self.because: Optional[UUID] = None  # какая реклама привела
     
     def process(self, engine: "SimulationEngine") -> None:
         """Execute purchase action согласно ТЗ v1.9 + v2.0 economic model."""
@@ -469,6 +504,11 @@ class PurchaseAction(BaseEvent):
             actual_cost = 0.1  # Fallback значение
         else:
             actual_cost = random.uniform(min_cost, max_cost)
+
+        offer = engine.market.offer(agent, self.purchase_level)
+        actual_cost = min(actual_cost * offer.shop.price, float(agent.financial_capability))
+        engine.market.sell(offer.shop, actual_cost, offer.because)
+        self.price, self.shop, self.because = round(actual_cost, 2), offer.shop.title, offer.because
         
         # Создаем эффекты с реальной стоимостью
         purchase_effects = {
@@ -486,7 +526,7 @@ class PurchaseAction(BaseEvent):
         agent.purchases_today += 1
         agent.actions_today += 1  # ИСПРАВЛЕНИЕ: Увеличиваем счетчик всех действий
         agent.last_purchase_ts[self.purchase_level] = self.timestamp
-        self._pick_item(agent, engine)
+        self._enjoy(offer.good, agent, engine)
         
         # v2.0: Отслеживаем изменение социального статуса для экономической модели
         try:
@@ -592,11 +632,10 @@ class PurchaseAction(BaseEvent):
         }, default=str))
 
 
-    def _pick_item(self, agent: "Person", engine: "SimulationEngine") -> None:
-        """Решает, что именно куплено и захочется ли этим поделиться."""
-        good = random.choice(MECHANICS["GOODS"][self.purchase_level])
+    def _enjoy(self, good: Dict[str, Any], agent: "Person", engine: "SimulationEngine") -> None:
+        """Желание исполнено; решает, захочется ли покупкой поделиться."""
         self.item = good["item"]
-        agent.desire = 0.0
+        agent.desire, agent.wish = 0.0, None
         topic = good.get("topic")
         if not topic:
             return
@@ -616,6 +655,7 @@ class SelfDevAction(BaseEvent):
         super().__init__(EventPriority.AGENT_ACTION, timestamp)
         self.agent_id = agent_id
         self.virtue: Optional[str] = None  # education, sport, spiritual, art
+        self.because: Optional[UUID] = None  # какой пост вдохновил
     
     def process(self, engine: "SimulationEngine") -> None:
         """Execute self-development action согласно ТЗ v1.8 + v2.0 economic model."""
@@ -638,7 +678,9 @@ class SelfDevAction(BaseEvent):
         virtue = MECHANICS["VIRTUES"][self.virtue]
         for name, delta in virtue["effects"].items():
             effects[name] = effects.get(name, 0.0) + delta
-        agent.inspiration, agent.inspired_by = 0.0, None
+        if agent.inspiration >= MECHANICS["INSPIRATION"]["aligned"] / 2:  # иначе вдохновение уже выветрилось
+            self.because = agent.inspired_post
+        agent.inspiration, agent.inspired_by, agent.inspired_post = 0.0, None, None
         agent.on_mind = random.choice(virtue["topics"])
         
         # Применяем эффекты к агенту
@@ -878,6 +920,15 @@ class TrendInfluenceEvent(BaseEvent):
         changes["trend_receptivity"] += spec["receptivity"]
         reader.feed_mood = -1.0
 
+    @staticmethod
+    def _temptation(trend: "Trend", engine: "SimulationEngine") -> Optional[Any]:
+        """Чего захочется тому, кто прочитает этот пост."""
+        if not trend.ad or engine.advertising_banned():
+            return None
+        from .market import Wish, level_of
+        item = engine.market.shops[trend.ad].item
+        return Wish(trend.ad, item, level_of(item), trend.trend_id)
+
     # v1.9: aggregated effect for the author (PostEffect)
     @staticmethod
     def _calculate_author_post_effect(author_id: UUID, trend: "Trend", audience_updates: list[dict], event_timestamp: float) -> dict:
@@ -961,7 +1012,7 @@ class TrendInfluenceEvent(BaseEvent):
 
         author = engine.find_agent(trend.originator_id) if trend.originator_id else None
         author_job = author.profession if author else None
-        is_ad = author_job in MECHANICS["ADVERTISING"]["professions"] and not engine.advertising_banned()
+        wish = self._temptation(trend, engine)
         is_fraud = author_job in MECHANICS["FRAUD"]["professions"]
         
         for agent in potential_audience:
@@ -992,7 +1043,12 @@ class TrendInfluenceEvent(BaseEvent):
                 # Рассчитываем дельты по новой матрице с учетом профессии
                 attribute_changes = self._calculate_reader_effects(trend.sentiment, aligned, agent)
                 attribute_changes["time_budget"] = -MECHANICS["FEED"]["read_cost"]
-                agent.absorb_post(trend.topic, trend.sentiment, aligned, is_ad)
+                if trend.ad:
+                    attribute_changes.update(trend_receptivity=MECHANICS["ADVERTISING"]["tires"], energy_level=0.0)
+                    if wish:
+                        agent.absorb_ad(wish, aligned)
+                else:
+                    agent.absorb_post(trend.topic, trend.sentiment, aligned, trend.trend_id)
                 engine.hall.heard(agent, trend)
                 if is_fraud:
                     self._try_to_deceive(agent, attribute_changes, engine.fraud_factor())

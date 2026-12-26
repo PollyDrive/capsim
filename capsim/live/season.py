@@ -52,7 +52,8 @@ class Chronicle:
         god["acts"] += 1
 
     def read(self, post: Record, touched: int) -> None:
-        self.touched[post["sentiment"]] += touched
+        if post["purpose"] != "ad":  # радость рекламы ничего не говорит о настроении города
+            self.touched[post["sentiment"]] += touched
         if post["god"] and post["god"]["id"] in self.gods:
             self.gods[post["god"]["id"]]["touched"] += touched
 

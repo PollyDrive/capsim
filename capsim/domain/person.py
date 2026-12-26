@@ -2,7 +2,7 @@
 Person - класс агента симуляции с атрибутами и поведением.
 """
 
-from typing import ClassVar, Dict, List, Optional, TYPE_CHECKING
+from typing import Any, ClassVar, Dict, List, Optional, TYPE_CHECKING
 from uuid import UUID, uuid4
 from datetime import datetime, date
 from dataclasses import dataclass, field
@@ -80,7 +80,9 @@ class Person:
     feed_mood: float = 0.0  # -1 начитался тревожного, 1 вдохновляющего
     inspiration: float = 0.0  # 0..1, тяга к саморазвитию
     inspired_by: Optional[str] = None  # тема, которая вдохновила
+    inspired_post: Optional[UUID] = None  # пост, который вдохновил
     desire: float = 0.0  # 0..1, желание покупать, разбуженное рекламой
+    wish: Optional[Any] = None  # чего именно захотелось (capsim.domain.market.Wish)
     greed: Optional[float] = None  # тяга к чужим деньгам; узнаётся, когда человек получает власть
     comfort: Optional[float] = None  # каким достатком человек живёт последние дни: взгляды меняет он, а не зарплата за вечер
     cheated: float = 0.0  # 0..1, обида на мошенников
@@ -216,8 +218,14 @@ class Person:
             + tone["feed"] * self.feed_mood
         )
 
-    def absorb_post(self, topic: str, sentiment: str, aligned: bool, is_ad: bool) -> None:
-        """Чужой пост оставляет след: настроение, вдохновение и желание покупать."""
+    def absorb_ad(self, wish: Any, aligned: bool) -> None:
+        """Реклама не радует и не вдохновляет, зато хочется купить."""
+        spec = MECHANICS["ADVERTISING"]
+        self.desire = min(1.0, self.desire + spec["aligned" if aligned else "other"])
+        self.wish = wish
+
+    def absorb_post(self, topic: str, sentiment: str, aligned: bool, post_id: Optional[UUID] = None) -> None:
+        """Чужой пост оставляет след: настроение и вдохновение."""
         positive = sentiment == "Positive"
         memory = MECHANICS["TONE"]["feed_memory"]
         self.feed_mood = self.feed_mood * memory + (1 - memory) * (1 if positive else -1)
@@ -226,10 +234,7 @@ class Person:
         push = spec["negative"] if not positive else spec["aligned"] if aligned else spec["other"]
         self.inspiration = max(0.0, min(1.0, self.inspiration + push))
         if positive and aligned:
-            self.inspired_by = topic.upper()
-
-        if is_ad and positive:
-            self.desire = min(1.0, self.desire + MECHANICS["ADVERTISING"]["desire"])
+            self.inspired_by, self.inspired_post = topic.upper(), post_id
 
     def follow(self, author_id: UUID) -> None:
         """Автор попадает в круг; если места нет, забывается самый давний."""
@@ -690,7 +695,8 @@ class Person:
                     base_score = 0.05  # Снижаем для дорогих покупок
                 
                 score = base_score * getattr(action_config, 'shop_weights', {}).get(self.profession, 1.0) * thrift
-                score *= 1 + MECHANICS["ADVERTISING"]["weight"] * self.desire
+                if self.wish is None or self.wish.level == level:
+                    score *= 1 + MECHANICS["ADVERTISING"]["weight"] * self.desire
                 if self.routine:
                     score *= MECHANICS["SHOPS"]["eagerness"]
                 if trend and hasattr(trend, 'topic') and trend.topic.upper() == "ECONOMIC":

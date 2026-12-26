@@ -64,7 +64,8 @@ class Trend:
     
     # Слова, если они важны для хода событий: речь кандидата, критика, петиция
     speech: Optional[str] = None
-    purpose: Optional[str] = None  # campaign, critic или petition
+    purpose: Optional[str] = None  # campaign, critic, petition или ad
+    ad: Optional[str] = None  # лавка, которую рекламирует пост
 
     # Simulation metadata
     simulation_id: UUID = field(default_factory=uuid4)

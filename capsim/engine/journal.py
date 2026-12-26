@@ -24,6 +24,10 @@ TRACKED_ATTRIBUTES = (
     "social_status",
     "trend_receptivity",
     "time_budget",
+    # Что у человека на душе: от -1 до 1 и от 0 до 1
+    "feed_mood",
+    "inspiration",
+    "desire",
 )
 
 State = Dict[Any, tuple]
@@ -63,7 +67,7 @@ class Journal:
         }
 
     def start(self, simulation_id: Any, end_time: float, agents: List["Person"],
-              hall: Optional[Record] = None) -> None:
+              hall: Optional[Record] = None, market: Optional[Record] = None) -> None:
         """Первая запись: исходное состояние, от которого отсчитываются изменения."""
         state = self.snapshot(agents)
         self._write({
@@ -72,6 +76,7 @@ class Journal:
             "simulation_id": str(simulation_id),
             "end_time": end_time,
             "hall": hall,
+            "market": market,
             "agents": [
                 {
                     "id": str(a.id),
@@ -89,7 +94,7 @@ class Journal:
         })
 
     def event(self, event: "BaseEvent", before: State, agents: List["Person"],
-              hall: Optional[Record] = None) -> None:
+              hall: Optional[Record] = None, market: Optional[Record] = None) -> None:
         """Записывает событие и разницу состояний, которую оно оставило."""
         after = self.snapshot(agents)
         changes = {}
@@ -108,9 +113,11 @@ class Journal:
             record["agent_id"] = str(agent_id)
         if getattr(event, "purchase_level", None):
             record["purchase_level"] = event.purchase_level
-        for name in ("item", "virtue"):
+        for name in ("item", "virtue", "price", "shop", "payer", "short", "fee"):
             if getattr(event, name, None):
                 record[name] = getattr(event, name)
+        if getattr(event, "because", None):
+            record["because"] = str(event.because)
 
         post = getattr(event, "created_trend", None)
         if post:
@@ -126,14 +133,21 @@ class Journal:
         if post and post.speech:
             record["post"]["text"], record["post"]["purpose"] = post.speech, post.purpose
 
+        if post and post.ad:
+            record["post"]["ad"] = post.ad
+
         if hall is not None:
             record["hall"] = hall
+        if market is not None:
+            record["market"] = market
 
         condition = getattr(event, "condition", None)
         if condition:
             city = condition()
             record["city"] = {"kind": city.kind, "code": city.code, "title": city.title,
                               "text": event.text, "until": round(city.until, 3), "slot": city.slot}
+            if getattr(event, "why", None):
+                record["city"]["why"] = event.why
             if getattr(event, "god", None):
                 record["city"]["god"] = event.god
         if getattr(event, "slot", None):

@@ -1,4 +1,4 @@
-"""Механики общества: настроение, вдохновение, покупки, реклама, законы о доходах, мошенники."""
+"""Механики общества: настроение, вдохновение, покупки, законы о доходах, мошенники."""
 
 import random
 from collections import Counter
@@ -67,7 +67,7 @@ def test_reply_picks_up_the_tone_of_the_post():
 def test_inspiring_posts_lead_to_self_development_of_that_kind():
     reader = person()
     for _ in range(10):
-        reader.absorb_post("CULTURE", "Positive", aligned=True, is_ad=False)
+        reader.absorb_post("CULTURE", "Positive", aligned=True)
     assert reader.inspiration == 1.0
     kinds = Counter(reader.choose_virtue() for _ in range(400))
     assert kinds.most_common(1)[0][0] == "art"
@@ -113,22 +113,6 @@ def test_attention_costs_status_and_topic_leaves_the_mind():
     PublishPostAction(star.id, "CULTURE", 10.0).process(world(star))
     assert star.social_status == pytest.approx(4.5 - MECHANICS["ATTENTION_COST"]["High"])
     assert star.on_mind is None
-
-
-def test_advertising_wakes_desire_until_it_is_banned():
-    blogger, reader = person("Blogger", social_status=4.5), person()
-    engine = world(blogger, reader)
-    TrendInfluenceEvent(5.0, publish(engine, blogger).trend_id).process(engine)
-    assert reader.desire > 0
-
-    reader.desire = 0.0
-    LawEvent(0.0, "ad_ban").process(engine)
-    TrendInfluenceEvent(5.0, publish(engine, blogger).trend_id).process(engine)
-    assert reader.desire == 0.0
-
-    ad = PublishPostAction(blogger.id, "HEALTH", 6.0)
-    ad.process(engine)
-    assert ad.created_trend.coverage_level == "Low"
 
 
 def test_income_laws_change_the_pay():

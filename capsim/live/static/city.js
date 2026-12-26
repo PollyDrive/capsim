@@ -23,6 +23,7 @@ function makeCity(canvas, {color, open, hint}) {
   const blockOf = Object.fromEntries(blocks.map(b => [b.id, b]));
   const road = i => i * STEP + ROAD / 2;
 
+  let coins = [];
   let people = new Map(), selected = null, hovered = null, bubble = null, marks = [], lines = [];
   let W = 0, H = 0, now = 0, last = 0, time = {hour: 8, paused: false, speed: 1}, codes = new Set(), asleep = new Set();
 
@@ -299,6 +300,16 @@ function makeCity(canvas, {color, open, hint}) {
     }
     ctx.globalAlpha = 1;
   }
+  // Цена всплывает над покупателем
+  function drawCoins(dt) {
+    coins = coins.filter(c => (c.age += dt) < 2.4 && people.has(c.id));
+    ctx.font = `600 14px ${FONT}`; ctx.textBaseline = 'middle'; ctx.lineWidth = 3; ctx.lineJoin = 'round';
+    for (const c of coins) {
+      const [x, y] = source(c.id), top = y - 16 - (calm.matches ? 0 : c.age * 14);
+      ctx.globalAlpha = clamp((2.4 - c.age) * 1.5, 0, 1); ctx.strokeStyle = '#14181cd0'; ctx.strokeText(c.text, x + 6, top); ctx.fillStyle = '#ffd27a'; ctx.fillText(c.text, x + 6, top);
+    }
+    ctx.globalAlpha = 1;
+  }
   function drawSmoke(night) {
     const b = blockOf.factory;
     if (!b.busy) return;
@@ -352,7 +363,7 @@ function makeCity(canvas, {color, open, hint}) {
     const lamp = light(real); stage.draw({...lamp, lit});
 
     ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0); ctx.clearRect(0, 0, W, H); boxes = [];
-    drawSmoke(lamp.night); drawRain(); drawLines(dt); drawMarks(dt);
+    drawSmoke(lamp.night); drawRain(); drawLines(dt); drawMarks(dt); drawCoins(dt);
     const chosen = people.get(hovered) ?? people.get(selected);
     if (chosen && bubble?.id !== chosen.id) label(chosen.name, ...headOf(chosen), null, true);
     if (bubble && (bubble.age += dt) < 4.5) { if (bubble.id == null || people.has(bubble.id)) label(bubble.text, ...source(bubble.id), TONE[bubble.tone]); } else bubble = null;
@@ -417,7 +428,7 @@ function makeCity(canvas, {color, open, hint}) {
         if (p.place !== where[a.id]) go(p, where[a.id], true);
         return [a.id, p];
       }));
-      marks = []; lines = []; bubble = null;
+      marks = []; lines = []; coins = []; bubble = null;
     },
     sleep(ids) { asleep = ids; },
     move(to) { for (const [id, place] of Object.entries(to)) if (people.has(id)) go(people.get(id), place); },
@@ -429,6 +440,7 @@ function makeCity(canvas, {color, open, hint}) {
       const room = clamp(Math.floor(W / 14), 18, 64);
       bubble = {id: post.author_id, tone: post.sentiment, age: 0, text: post.text.length > room ? post.text.slice(0, room).replace(/[\s.,:;!?]+$/, '') + '…' : post.text};
     },
+    buy(id, price) { coins.push({id, text: `−${price.toFixed(1).replace('.', ',')}`, age: 0}); if (coins.length > 24) coins.shift(); },
     touch(post, ids) { for (const to of ids) if (lines.length < 60) lines.push({from: post.author_id, to, tone: post.sentiment, age: 0}); },
     clock(c) { time = {hour: (c.t / 60 + 8) % 24, paused: c.paused || c.status !== 'running', speed: c.speed}; codes = new Set((c.conditions ?? []).map(x => x.code)); },
     select(id) { selected = id; },

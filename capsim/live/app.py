@@ -74,6 +74,17 @@ def create_app(world: World, password_hash: Optional[str] = None,
     async def thread(post_id: str) -> List[Dict[str, Any]]:
         return world.thread(post_id)
 
+    @app.get("/api/posts/{post_id}/trace")
+    async def trace(post_id: str) -> Dict[str, Any]:
+        found = world.trace(post_id)
+        if found is None:
+            raise HTTPException(404, "post not found")
+        return found
+
+    @app.get("/api/agenda")
+    async def agenda() -> List[Dict[str, Any]]:
+        return world.agenda()
+
     @app.get("/api/season")
     async def season() -> Dict[str, Any]:
         return world.season()

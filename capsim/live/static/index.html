@@ -35,7 +35,7 @@ h1{font-size:15px;font-weight:700;margin-inline-end:10px}
 #speeds{display:flex;align-items:center}#speeds .btn{padding:0 11px}#speeds span{padding-inline-end:6px}
 
 #flow{overflow-y:auto;overscroll-behavior:contain;border-right:1px solid var(--line);padding:0 16px 40px;position:relative}
-#fresh{position:sticky;top:74px;z-index:3;display:flex;margin:10px auto -54px;box-shadow:0 6px 20px #0005}
+#fresh{position:sticky;top:114px;z-index:3;display:flex;margin:10px auto -54px;box-shadow:0 6px 20px #0005}
 .post{display:grid;grid-template-columns:36px minmax(0,1fr);gap:4px 12px;padding:16px 0;border-bottom:1px solid var(--line)}
 @media(prefers-reduced-motion:no-preference){.post.in{animation:in .4s cubic-bezier(.16,1,.3,1)}@keyframes in{from{opacity:0;transform:translateY(-10px)}}}
 .face{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;flex:none;color:#fff;font-size:13px;font-weight:700}
@@ -45,14 +45,14 @@ h1{font-size:15px;font-weight:700;margin-inline-end:10px}
 .text{margin:2px 0 8px;overflow-wrap:anywhere}
 .quote{margin:4px 0 6px;padding:8px 12px;border-radius:8px;background:var(--fill);font-size:14px;color:var(--soft)}
 .facts{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:14px;color:var(--soft)}
-.facts button{font-weight:600;color:var(--ink)}
+.facts button{font-weight:600;color:var(--ink)}.facts button:disabled{font-weight:400;color:var(--soft);opacity:1;cursor:default}
 .Positive{color:var(--up)}.Negative{color:var(--down)}
 .city>.face{border-radius:8px;background:var(--ink);color:var(--bg)}.city>div>.text{font-weight:600}
 .thread{grid-column:1/-1}.thread .post{border:0;border-top:1px solid var(--line);padding:12px 0;margin-inline-start:calc(var(--depth)*20px)}
 .thread .post.here{background:var(--fill);border-radius:8px;padding:12px;margin-inline-end:-4px}
 #pins{border-bottom:1px solid var(--line);margin:0 -16px;padding:14px 16px 0;background:var(--fill)}#pins h2{margin:0;font-size:14px;font-weight:600;color:var(--soft)}
 #pins .post:last-child{border:0}#pins .quote,#pins .here{background:var(--bg)}
-#power{position:sticky;top:0;z-index:4;display:block;width:calc(100% + 32px);margin:0 -16px;padding:10px 16px;background:var(--bg);border-bottom:1px solid var(--line);line-height:1.35}
+#power{display:block;width:100%;padding:10px 16px;line-height:1.35}
 #power:hover{background:var(--fill)}#power b,#power span{display:block}#power span{font-size:14px;color:var(--soft)}
 #hall section{margin-top:20px}#hall h3{margin-bottom:8px}#hall .state button{font-weight:600}#hall .state button:hover{text-decoration:underline;text-underline-offset:3px}
 #hall .soft{line-height:1.4}#hall ul{list-style:none;margin:0;padding:0;font-size:14px}#hall li{padding:8px 0;border-top:1px solid var(--line)}#hall time{color:var(--soft)}
@@ -60,6 +60,18 @@ h1{font-size:15px;font-weight:700;margin-inline-end:10px}
 #season ul{list-style:none;margin:0;padding:0;font-size:14px}#season li{padding:8px 0;border-top:1px solid var(--line);line-height:1.4}#season li b{display:block}
 #season summary{min-height:44px;display:flex;justify-content:space-between;align-items:center;gap:10px;cursor:pointer;border-top:1px solid var(--line);font-weight:600}#season summary:hover{background:var(--fill)}#season summary span{font-weight:400}
 .empty{padding:40px 0;color:var(--soft)}
+.delta{font-variant-numeric:tabular-nums;font-weight:600;white-space:nowrap}
+.why{margin:-4px 0 8px;font-size:14px;line-height:1.4;color:var(--soft)}
+.trace{margin-top:10px;font-size:14px;line-height:1.4}.trace p{color:var(--soft);margin-bottom:8px}.trace ul{list-style:none;margin:0;padding:0}
+.trace li{padding:8px 0;border-top:1px solid var(--line)}.trace button{font-weight:600}.trace button:hover,.buy button:hover{text-decoration:underline;text-underline-offset:3px}.trace small{display:block;font-size:13px}
+.buy{display:flex;gap:4px 8px;align-items:baseline;padding:9px 0;border-bottom:1px solid var(--line);font-size:14px;color:var(--soft)}
+.buy button{font-weight:600;color:var(--ink)}.buy p{flex:1;line-height:1.4}.buy time{font-variant-numeric:tabular-nums}
+.ad .text{font-style:normal}.tag{padding:0 6px;border-radius:4px;background:var(--fill);color:var(--ink);font-size:13px}
+#tops{position:sticky;top:0;z-index:4;margin:0 -16px;background:var(--bg);border-bottom:1px solid var(--line)}
+#trade{display:block;width:100%;padding:8px 16px 10px;font-size:14px;line-height:1.35;color:var(--soft);border-top:1px solid var(--line)}#trade:hover{background:var(--fill)}#trade b{color:var(--ink)}
+#market section{margin-top:20px}#market h3{margin-bottom:8px}#market .soft{line-height:1.4}#market details{border-top:1px solid var(--line);font-size:14px;line-height:1.45}
+#market summary{min-height:44px;display:grid;grid-template-columns:1fr auto;gap:0 10px;align-items:center;padding:8px 0;cursor:pointer}#market summary:hover{background:var(--fill)}#market summary b{font-size:15px}#market summary .soft{grid-column:1/-1}
+#market dl{display:grid;grid-template-columns:1fr auto;gap:4px 10px;margin:0 0 12px}#market dt{color:var(--soft)}#market dd{margin:0;text-align:end;font-variant-numeric:tabular-nums}#market dd button{font-weight:600}
 
 #stage{container-type:inline-size;position:relative;overflow:hidden;background:#10161c;display:flex;flex-direction:column}
 #city,.over{position:absolute;inset:0;width:100%;height:100%;display:block}
@@ -125,7 +137,7 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
   body{grid-template:auto 52dvh minmax(0,1fr)/minmax(0,1fr)}
   header{padding:6px 12px;gap:4px 10px}h1,#speeds span{display:none}#clock{font-size:21px}#when{flex:1 0 128px}#note{font-size:13px;line-height:1.25}
   #play{min-width:0;order:5;padding:0 12px}#play span{display:none}#speeds{order:6;flex:1 0 220px;justify-content:space-between}header .word{display:none}header .btn{padding:0 10px}
-  #power{position:static}#fresh{top:10px}
+  #tops{position:static}#fresh{top:10px}
   #stage{grid-row:2}#flow{grid-row:3;border:0;border-top:1px solid var(--line)}
   #god{margin:8px 8px 0;max-width:calc(100% - 16px)}#god .btn{padding:0 10px}#god .row{gap:0}#god .weather .btn[aria-pressed=true] span,#lawsOpen svg,#newsOpen svg{display:none}
   #now{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}#now button{flex:none}#where.idle{visibility:hidden}
@@ -148,7 +160,7 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
   <button id="toMechanics" class="btn" aria-label="Настройки"></button>
 </header>
 <section id="flow" aria-label="Лента" tabindex="-1">
-  <button id="power" aria-controls="hall" hidden></button>
+  <div id="tops"><button id="power" aria-controls="hall" hidden></button><button id="trade" aria-controls="market" hidden></button></div>
   <section id="pins" aria-label="Сейчас обсуждают" hidden></section>
   <button id="fresh" class="btn main" hidden></button>
   <div id="feed"></div>
@@ -176,7 +188,7 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
       <button class="btn main">Опубликовать</button>
     </form>
   </div>
-  <aside id="side" class="plate" hidden><div id="who" hidden></div><div id="setup" hidden></div><div id="hall" hidden></div><div id="gods" hidden></div><div id="season" hidden></div></aside>
+  <aside id="side" class="plate" hidden><div id="who" hidden></div><div id="setup" hidden></div><div id="hall" hidden></div><div id="market" hidden></div><div id="gods" hidden></div><div id="season" hidden></div></aside>
   <div id="foot">
     <div class="under"><p id="where" class="plate"></p>
       <div id="eye" class="plate" role="group" aria-label="Камера"></div></div>
@@ -196,11 +208,13 @@ const JOBS = {
   Unemployed:['Без работы','#666b73'],Teacher:['Учитель','#24788f'],Artist:['Художник','#c04a1d'],Doctor:['Врач','#1b7a3d'],
   Student:['Студент','#3f6d8f'],Artisan:['Ремесленник','#8b5e34'],Marketer:['Маркетолог','#a03c94'],Athlete:['Спортсмен','#2b7f6b'],Fraudster:['Мошенник','#3b3f46']};
 const STATE = {energy_level:'Энергия',financial_capability:'Деньги',social_status:'Статус',trend_receptivity:'Интерес к ленте',time_budget:'Свободное время'};
+const SOUL = {feed_mood:'Настроение',inspiration:'Вдохновение',desire:'Желание покупать'};
+const MEANS = {...STATE,...SOUL};
 const GOODS = {L1:'еду или одежду',L2:'билеты или технику',L3:'транспорт или жильё'};
 const VIRTUES = {education:'Учится новому',sport:'Занимается спортом',spiritual:'Ищет душевный покой',art:'Занимается искусством'};
 const MAX_POSTS = 600, MAX_SHOWN = 120;
 
-let agents = new Map(), posts = [], byId = new Map(), waiting = [], topic = null, person = null, clock = {}, socket;
+let agents = new Map(), buys = [], posts = [], byId = new Map(), waiting = [], topic = null, person = null, clock = {}, socket;
 const cards = new Map(), pinCards = new Map(), openThreads = new Map();
 let pins = [];
 const find = id => byId.get(id) ?? pins.find(p => p.id === id);
@@ -233,7 +247,7 @@ const send = message => socket?.readyState === 1 && socket.send(JSON.stringify(m
 const plural = (n, one, few, many) => { const a = n % 10, b = n % 100; return a === 1 && b !== 11 ? one : a > 1 && a < 5 && (b < 12 || b > 14) ? few : many; };
 const nameOf = id => id ? agents.get(id)?.name ?? 'Кто-то' : 'Город';
 const CITY = {weather:'Погода',law:'Закон',news:'Новость',politics:'Политика'};
-const SPEECH = {campaign:'речь кандидата',critic:'критика мэра',petition:'петиция'};
+const SPEECH = {campaign:'речь кандидата',critic:'критика мэра',petition:'петиция',ad:'реклама'};
 
 function face(agent) {
   if (!agent) { const e = h('div', {className: 'face', textContent: 'Г'}); e.setAttribute('aria-hidden', 'true'); return e; }
@@ -250,7 +264,8 @@ function card(post, nested) {
   const thread = h('div', {className: 'thread', hidden: true});
   const replies = h('button', {onclick: () => toggleThread(post, thread, replies)});
   replies.setAttribute('aria-expanded', 'false');
-  const reach = h('span'), touched = h('span');
+  const trace = h('div', {className: 'trace', hidden: true});
+  const reach = h('button', {onclick: () => toggleTrace(post, trace)}), touched = h('span'), sold = h('span', {className: 'Positive'});
   const body = h('div', {},
     h('div', {className: 'by'},
       agent ? h('button', {textContent: agent.name, onclick: () => openPerson(agent.id)}) : h('b', {textContent: 'Город'}),
@@ -259,13 +274,16 @@ function card(post, nested) {
       h('time', {textContent: post.clock})),
     post.parent && !nested ? h('div', {className: 'quote', textContent: `↳ ${nameOf(post.parent.author_id)}: ${post.parent.text}`}) : null,
     h('p', {className: 'text', textContent: post.text}),
+    post.why ? h('p', {className: 'why', textContent: `Почему: ${post.why}.`}) : null,
+    post.purpose === 'ad' && !nested ? h('p', {className: 'why', textContent: post.fee ? `Лавка заплатила автору ${comma(post.fee)}.` : 'Хозяин лавки пишет сам.'}) : null,
     h('div', {className: 'facts'},
       h('span', {textContent: TOPICS[post.topic]}),
-      h('span', {className: post.sentiment, textContent: TONE[post.sentiment]}),
-      reach, touched, nested ? null : replies, remove));
+      post.purpose === 'ad' ? h('span', {className: 'tag', textContent: 'Реклама'}) : h('span', {className: post.sentiment, textContent: TONE[post.sentiment]}),
+      reach, touched, sold, nested ? null : replies, remove), trace);
   const root = h('article', {className: agent ? 'post' : 'post city'}, face(agent), body, thread);
   root.count = () => {
-    reach.textContent = post.read ? `прочитали ${post.read}` : 'ещё не читали';
+    reach.textContent = post.read ? `прочитали ${post.read}` : 'ещё не читали'; reach.disabled = !post.read; reach.title = post.read ? 'Кого и как изменил этот пост' : '';
+    sold.textContent = post.sold ? `купили ${post.sold}` : ''; sold.hidden = !post.sold;
     touched.textContent = post.touched ? `задело ${post.touched}` : '';
     touched.hidden = !post.touched;
     replies.textContent = post.parent ? 'Вся ветка' : `${post.thread} ${plural(post.thread, 'ответ', 'ответа', 'ответов')}`;
@@ -273,6 +291,30 @@ function card(post, nested) {
   };
   root.count();
   return root;
+}
+
+// Изменения показателей: рост зелёным, падение красным
+const signed = (d, text) => h('span', {className: `delta ${d > 0 ? 'Positive' : 'Negative'}`, textContent: `${text ? text + ' ' : ''}${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(2).replace('.', ',')}`});
+const moved = changes => Object.entries(changes).map(([k, [a, b]]) => [k, b - a]).filter(([, d]) => Math.abs(d) >= .01);
+const deltas = changes => { const list = moved(changes); return list.length ? h('small', {}, ...list.flatMap(([k, d], i) => [i ? ', ' : '', signed(d, MEANS[k].toLowerCase())])) : null; };
+const bought = i => `Покупка: ${i.item}${i.shop ? `, «${i.shop}»` : ''}${i.price ? ` за ${comma(i.price)}` : ''}`;
+const deed = d => `${d.what === 'purchase' ? bought(d) : VIRTUES[d.virtue]}, ${d.clock}`;
+async function toggleTrace(post, box) {
+  box.hidden = !box.hidden;
+  if (box.hidden) return;
+  const answer = await fetch(`/api/posts/${post.id}/trace`);
+  if (!answer.ok) { box.replaceChildren(h('p', {textContent: 'След этого поста уже не найти.'})); return; }
+  const {people, echo} = await answer.json(), sums = {};
+  for (const p of people) for (const [k, d] of moved(p.changes)) sums[k] = (sums[k] ?? 0) + d;
+  const mean = Object.entries(sums).map(([k, d]) => [k, d / people.length]).filter(([, d]) => Math.abs(d) >= .01);
+  const acted = people.filter(p => p.answered || p.deeds.length).length, line = p => h('li', {}, h('button', {textContent: nameOf(p.id), onclick: () => openPerson(p.id)}),
+    p.what === 'touched' ? ', задело' : p.what === 'scammed' ? ', поверил обману' : '', deltas(p.changes), p.answered ? h('small', {textContent: '→ Ответ на этот пост'}) : null, ...p.deeds.map(d => h('small', {textContent: `→ ${deed(d)}`})));
+  const list = h('ul', {}, ...people.slice(0, 8).map(line)), rest = people.slice(8);
+  if (rest.length) { const more = h('button', {textContent: `Ещё ${rest.length}`, onclick: () => list.lastChild.replaceWith(...rest.map(line))}); list.append(h('li', {}, more)); }
+  box.replaceChildren(...[
+    mean.length ? h('p', {}, 'В среднем: ', ...mean.flatMap(([k, d], i) => [i ? ', ' : '', signed(d, MEANS[k].toLowerCase())])) : null,
+    echo ? h('p', {}, `Тревожных постов на эту тему: за 4 часа до ${percent(echo.before)}, после `, h('b', {className: echo.after > echo.before ? 'Negative' : echo.after < echo.before ? 'Positive' : '', textContent: percent(echo.after)})) : null,
+    h('p', {textContent: acted ? `Подействовало на поступки: ${acted} из ${people.length}` : 'На поступки пока не подействовало.'}), list].filter(Boolean));
 }
 
 const DEEPEST = 3;  // дальше ветка идёт ровно, чтобы текст не сжимался
@@ -305,10 +347,12 @@ function drawPins() {
 }
 
 const fits = post => !topic || post.topic === topic;
+const purchase = b => h('div', {className: 'buy'}, h('p', {}, h('button', {textContent: nameOf(b.agent_id), onclick: () => openPerson(b.agent_id)}),
+  `. ${bought(b)}`, b.because ? h('span', {className: 'Positive', textContent: ', после рекламы'}) : ''), h('time', {textContent: b.clock}));
 function show(post, animate) {
-  const e = card(post);
+  const e = post.item ? purchase(post) : card(post);
   if (animate) e.classList.add('in');
-  cards.set(post.id, e);
+  if (post.id) cards.set(post.id, e);
   e.hidden = pinCards.has(post.id);
   $('feed').prepend(e);
   $('empty').hidden = true;
@@ -319,14 +363,14 @@ function redraw() {
   $('feed').replaceChildren();
   $('empty').hidden = false;
   $('empty').textContent = topic ? 'По этой теме пока никто не писал.' : 'Здесь появятся посты, как только люди начнут писать.';
-  posts.filter(fits).slice(-MAX_SHOWN).forEach(p => show(p));
+  [...posts.filter(fits), ...(topic ? [] : buys)].sort((a, b) => a.t - b.t || a.seq - b.seq).slice(-MAX_SHOWN).forEach(p => show(p));
   drawPins();
   drawFresh();
 }
 function drawFresh() {
   const n = waiting.length;
   $('fresh').hidden = !n;
-  $('fresh').textContent = `Показать ${n} ${plural(n, 'новый пост', 'новых поста', 'новых постов')}`;
+  $('fresh').textContent = `Показать новое: ${n}`;
 }
 function flush() {
   waiting.slice(-MAX_SHOWN).forEach(p => show(p));
@@ -342,9 +386,16 @@ function addPost(post, above) {
   if (posts.length > MAX_POSTS) { const old = posts.shift(); byId.delete(old.id); cards.delete(old.id); }
   for (const a of above) { const p = find(a.id); if (p) { Object.assign(p, a); recount(a.id); } }
   openThreads.forEach((opened, thread) => { if (!thread.isConnected) openThreads.delete(thread); else if (opened.root === post.root) fillThread(opened, thread); });
-  if (!fits(post)) return;
-  // Читателя, ушедшего вниз по ленте, новые посты не сдвигают
-  if (atTop()) show(post, true); else { waiting.push(post); drawFresh(); }
+  if (fits(post)) enter(post);
+}
+// Читателя, ушедшего вниз по ленте, новое не сдвигает
+function enter(entry) { if (atTop()) show(entry, true); else { waiting.push(entry); drawFresh(); } }
+function addPurchase(b, sold) {
+  city.buy(b.agent_id, b.price);
+  buys.push(b); if (buys.length > MAX_SHOWN) buys.shift();
+  const advert = find(b.because);
+  if (advert) { advert.sold = sold; recount(advert.id); }
+  if (!topic) enter(b);
 }
 
 function drawTopics() {
@@ -438,7 +489,7 @@ async function openPerson(id) {
   await drawPerson();
   $('close')?.focus({preventScroll: true});
 }
-function side(id) { for (const k of ['who', 'setup', 'hall', 'gods', 'season']) $(k).hidden = k !== id; $('side').hidden = !id; }
+function side(id) { for (const k of ['who', 'setup', 'hall', 'market', 'gods', 'season']) $(k).hidden = k !== id; $('side').hidden = !id; }
 // --- боги ---
 let you = {}, present = {gods: [], watching: 0}, readyAt = 0, noticeTimer;
 const mine = c => you.owner || c.god?.id === you.id;
@@ -531,6 +582,13 @@ function drawPower() {
   $('power').replaceChildren(h('b', {textContent: title}), h('span', {textContent: text}));
   drawHall();
 }
+let agenda = [];
+async function askAgenda() { const answer = await fetch('/api/agenda'); if (answer.ok) { agenda = await answer.json(); drawHall(); } }
+function wanted() {
+  const list = agenda.filter(a => a.level >= .3).slice(0, 4);
+  const line = a => h('div', {}, share(h('span', {textContent: a.title}), a.level, a.level >= 1 ? 'пора' : percent(a.level)), h('p', {className: 'soft', style: 'margin:-4px 0 10px', textContent: `${a.why[0].toUpperCase()}${a.why.slice(1)}.`}));
+  return list.length ? list.map(line) : [h('p', {className: 'soft', textContent: 'Город спокоен: ни один закон сейчас не нужен.'})];
+}
 function drawHall() {
   const box = $('hall');
   if (box.hidden || !hall) return;
@@ -543,21 +601,52 @@ function drawHall() {
     !campaign && hall.opposition ? soft(`Главный соперник: ${nameOf(hall.opposition)}`) : null,
     !campaign && hall.next_election ? soft(`Выборы начнутся ${when(hall.next_election)}`) : null,
     campaign ? block(`Голосование ${when(campaign.vote_at)}`, ...campaign.candidates.map(c => share(h('span', {}, who(c.id), `, «${camps[c.camp]}»`), c.poll)), soft('Так проголосовали бы прямо сейчас.')) : null,
-    petition ? block('Петиция', share(h('span', {textContent: petition.title}), petition.signed / petition.need, `${petition.signed} из ${petition.need}`), soft(`Собирает ${nameOf(petition.author)}. Если подписей хватит, город проголосует ${when(petition.vote_at)}.`)) : null,
+    block('О чём просит город', soft(mayor ? 'Каждый полдень мэр подписывает самый нужный из законов, дошедших до 100%. Настроение ленты двигает эти шкалы, а на него влияют ваши новости и погода.' : 'Подписать закон пока некому: мэра ещё не выбрали.'), h('div', {style: 'margin-top:10px'}, ...wanted())),
+    petition ? block('Петиция', share(h('span', {textContent: petition.title}), petition.signed / petition.need, `${petition.signed} из ${petition.need}`), soft(`${petition.why ? `Почему: ${petition.why}. ` : ''}Собирает ${nameOf(petition.author)}. Если подписей хватит, город проголосует ${when(petition.vote_at)}.`)) : null,
     block('Казна', soft(`${comma(hall.treasury)}, по ${comma(hall.per_head)} на жителя. Налог с зарплаты ${percent(hall.tax)}.`)),
     block('Чего хотят жители', ...Object.entries(hall.camps).map(([code, v]) => share(h('span', {textContent: camps[code]}), v))),
-    news.length ? block('Хроника', h('ul', {}, ...news.map(p => h('li', {}, h('time', {textContent: `День ${p.day + 1}, ${p.clock} `}), p.text)))) : null].filter(Boolean));
+    news.length ? block('Хроника', h('ul', {}, ...news.map(p => h('li', {}, h('time', {textContent: `День ${p.day + 1}, ${p.clock} `}), p.text, p.why ? h('div', {className: 'soft', textContent: `Почему: ${p.why}.`}) : null)))) : null].filter(Boolean));
   box.scrollTop = scroll;
   if (focused) $('close').focus({preventScroll: true});
 }
-$('power').onclick = () => { if (!$('hall').hidden) return side(null); closePerson(); drop(null); side('hall'); drawHall(); $('close').focus({preventScroll: true}); };
+$('power').onclick = () => { if (!$('hall').hidden) return side(null); closePerson(); drop(null); side('hall'); drawHall(); askAgenda(); $('close').focus({preventScroll: true}); };
+// --- рынок ---
+let market = {}, openShops = new Set();
+const shopList = () => Object.values(market).filter(s => s?.id), amount = n => comma(Math.round(n * 10) / 10);
+function drawMarket() {
+  const shops = shopList(), sales = shops.reduce((a, s) => a + s.sales_today, 0), income = shops.reduce((a, s) => a + s.income_today, 0);
+  $('trade').hidden = !shops.length;
+  const best = shops.filter(s => s.owner).sort((a, b) => b.income_today - a.income_today)[0];
+  $('trade').replaceChildren(h('b', {textContent: 'Рынок. '}), sales ? `Сегодня покупок ${sales}${best?.income_today ? `, впереди «${best.title}»` : ''}` : 'Сегодня ещё ничего не купили');
+  const box = $('market');
+  if (box.hidden) return;
+  const scroll = box.scrollTop, at = document.activeElement?.closest?.('#market [data-key]')?.dataset.key, focused = document.activeElement?.id === 'close';
+  const block = (title, ...kids) => h('section', {}, h('h3', {textContent: title}), ...kids), soft = textContent => h('p', {className: 'soft', textContent});
+  const row = s => {
+    const fact = (name, value) => [h('dt', {textContent: name}), h('dd', {}, value)];
+    const e = h('details', {open: openShops.has(s.id), ontoggle: () => openShops[e.open ? 'add' : 'delete'](s.id)}, h('summary', {},
+      h('b', {textContent: `«${s.title}»`}), h('span', {className: s.income_today ? 'Positive delta' : 'soft', textContent: s.income_today ? `+${amount(s.income_today)}` : 'нет выручки'}),
+      h('span', {className: 'soft', textContent: `${s.item ? s.item[0].toUpperCase() + s.item.slice(1) : 'Сетевой магазин, торгует всем'}${s.debt > .05 ? '. Не хватило на зарплату' : ''}`})),
+      h('dl', {}, ...(s.owner ? [...fact('Хозяин', who(s.owner)), ...fact('В кассе', amount(s.till)), ...fact('Цены', Math.abs(s.price - 1) < .01 ? 'обычные' : `${s.price > 1 ? 'выше' : 'ниже'} обычных на ${Math.round(Math.abs(s.price - 1) * 100)}%`)] : fact('Выручка', 'уходит из города')),
+        ...fact('Продавцы', s.staff.length ? h('span', {}, ...s.staff.flatMap((id, i) => [i ? ', ' : '', who(id)])) : 'нет'), ...fact('Покупок за всё время', String(s.sales)), ...fact('Выручка за всё время', amount(s.income)),
+        ...(s.ads ? [...fact('Реклама', `${s.ads} ${plural(s.ads, 'раз', 'раза', 'раз')} за ${amount(s.ads_cost)}`), ...fact('После рекламы купили', `${s.ads_sales} на ${amount(s.ads_income)}`)] : [])));
+    e.dataset.key = s.id;
+    return e; };
+  box.replaceChildren(h('div', {className: 'top'}, h('div', {}, h('h2', {textContent: 'Рынок'})), shut(() => side(null))),
+    soft(`Сегодня покупок ${sales}, вся выручка ${amount(income)}. Из неё лавки платят заводу за товар, продавцам, авторам рекламы и хозяину.`),
+    block('Лавки жителей', ...shops.filter(s => s.owner).sort((a, b) => b.income_today - a.income_today || b.income - a.income).map(row)),
+    block('Чужие деньги', ...shops.filter(s => !s.owner).map(row)), block('Завод', soft(`На зарплаты рабочим есть ${amount(market.factory ?? 0)}. Завод живёт с того, что продают лавки.`)));
+  box.scrollTop = scroll;
+  if (focused) $('close').focus({preventScroll: true}); else if (at) box.querySelector(`[data-key="${at}"] summary`)?.focus({preventScroll: true});
+}
+$('trade').onclick = () => { if (!$('market').hidden) return side(null); closePerson(); drop(null); side('market'); drawMarket(); $('close').focus({preventScroll: true}); };
 function closePerson() { person = null; city.select(null); if (!$('who').hidden) side(null); }
 const LIFE = {
-  wake: () => 'Просыпается: начался новый день', payday: () => 'День отработан, пришли деньги',
+  wake: () => 'Просыпается: начался новый день', payday: i => `${i.payer ? `День отработан, платит ${i.payer === 'Завод' ? 'завод' : `«${i.payer}»`}` : 'День отработан, пришли деньги'}${i.short ? `. Не доплатили ${comma(i.short)}` : ''}`,
   post: i => `Пишет: ${i.text}`, reply: i => `Отвечает: ${i.text}`,
-  touched: i => `Задело: «${i.text}» (${nameOf(i.author_id)})`, read: i => `Читает: «${i.text}» (${nameOf(i.author_id)})`,
+  touched: i => `${i.purpose === 'ad' ? 'Захотелось после рекламы' : 'Задело'}: «${i.text}» (${nameOf(i.author_id)})`, read: i => `${i.purpose === 'ad' ? 'Видит рекламу' : 'Читает'}: «${i.text}» (${nameOf(i.author_id)})`,
   scammed: i => `Верит мошеннику и теряет деньги: «${i.text}» (${nameOf(i.author_id)})`,
-  purchase: i => i.item ? `Покупка: ${i.item}` : `Покупает ${GOODS[i.level]}`, selfdev: i => VIRTUES[i.virtue] ?? 'Занимается саморазвитием'};
+  purchase: i => i.item ? bought(i) : `Покупает ${GOODS[i.level]}`, selfdev: i => VIRTUES[i.virtue] ?? 'Занимается саморазвитием'};
 const DOING = {sleep: 'спит', work: 'на смене', lunch: 'обедает', free: 'свободное время'}, KINDS = {lark: 'Жаворонок', usual: 'Обычный режим', owl: 'Сова'};
 const hhmm = m => { const t = Math.round((m + 1440) % 1440 / 5) * 5 % 1440; return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; };
 function routine(p) {
@@ -572,21 +661,24 @@ async function drawPerson() {
   if (!answer.ok) return closePerson();
   const p = await answer.json();
   const top = $('who').scrollTop, focused = document.activeElement?.id === 'close';
-  const changes = i => Object.entries(i.changes).map(([k, [a, b]]) => [STATE[k], b - a]).filter(([, d]) => Math.abs(d) >= .01)
-    .map(([n, d]) => `${n.toLowerCase()} ${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(2).replace('.', ',')}`).join(', ');
+  // Рядом с показателем видно, как его сдвинул последний прочитанный пост
+  const last = p.timeline.find(i => ['read', 'touched', 'scammed'].includes(i.what)), shift = Object.fromEntries(moved(last?.changes ?? {}));
+  const gauge = (k, label, value, part, text) => {
+    const fill = h('i', {className: k === 'feed_mood' ? value < 0 ? 'n' : 'p' : 's'}); fill.style.width = Math.max(0, part) * 100 + '%';
+    return h('div', {className: 'state'}, h('span', {textContent: label}), h('b', {}, shift[k] ? signed(shift[k]) : '', shift[k] ? ' ' : '', text), h('span', {className: 'bar'}, fill)); };
+  const mood = p.state.feed_mood, moodName = mood > .5 ? 'отличное' : mood > .15 ? 'хорошее' : mood > -.15 ? 'ровное' : mood > -.5 ? 'тревожное' : 'мрачное';
   $('who').replaceChildren(
     h('div', {className: 'top'}, face(p),
       h('div', {}, h('h2', {textContent: p.name}), h('small', {className: 'soft', textContent: `${JOBS[p.profession][0]}, ${p.manner.toLowerCase()}, ${places[where[p.id]]}, ${p.posts} ${plural(p.posts, 'пост', 'поста', 'постов')}`})),
       shut(closePerson)),
     h('p', {className: 'soft routine', textContent: routine(p)}),
     p.politics ? h('p', {className: 'soft routine', textContent: `Взгляды: «${camps[p.politics.camp]}»${hall?.mayor?.id === p.id ? '. Мэр города' : hall?.mayor ? `. Мэру ${p.politics.trust >= 0 ? 'доверяет' : 'не доверяет'}` : ''}`}) : '',
-    ...Object.entries(STATE).map(([k, label]) => {
-      const fill = h('i', {className: 's'}); fill.style.width = p.state[k] / 5 * 100 + '%';
-      return h('div', {className: 'state'}, h('span', {textContent: label}), h('b', {textContent: p.state[k].toFixed(1).replace('.', ',')}), h('span', {className: 'bar'}, fill));
-    }),
+    ...Object.entries(STATE).map(([k, label]) => gauge(k, label, p.state[k], p.state[k] / 5, p.state[k].toFixed(1).replace('.', ','))),
+    gauge('feed_mood', 'Настроение', mood, Math.abs(mood), moodName), ...['inspiration', 'desire'].map(k => gauge(k, SOUL[k], p.state[k], p.state[k], percent(p.state[k]))),
+    p.wish && p.state.desire >= .05 ? h('p', {className: 'soft', textContent: `Реклама манит: ${p.wish.item}, «${p.wish.shop}»`}) : '',
+    last ? h('p', {className: 'soft', textContent: 'Цветом показано, что изменил последний прочитанный пост.'}) : '',
     h('ul', {id: 'life'}, ...p.timeline.slice(0, 60).map(i => {
-      const what = changes(i);
-      return h('li', {}, h('time', {textContent: i.clock + ' '}), LIFE[i.what](i), what ? h('small', {textContent: what}) : null);
+      return h('li', {}, h('time', {textContent: i.clock + ' '}), LIFE[i.what](i), i.cause ? h('small', {textContent: `${i.what === 'purchase' ? 'После рекламы' : 'Вдохновил пост'}: «${i.cause.text}» (${nameOf(i.cause.author_id)})`}) : null, deltas(i.changes));
     })));
   side('who');
   $('who').scrollTop = top;
@@ -595,7 +687,7 @@ async function drawPerson() {
 addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
   const opened = ['laws', 'news'].find(k => !$(k).hidden);
-  if (opened) { drop(null); $(opened + 'Open').focus(); } else if (!$('setup').hidden || !$('hall').hidden || !$('gods').hidden || !$('season').hidden) side(null); else closePerson();
+  if (opened) { drop(null); $(opened + 'Open').focus(); } else if (!$('setup').hidden || !$('hall').hidden || !$('market').hidden || !$('gods').hidden || !$('season').hidden) side(null); else closePerson();
 });
 
 // --- настройки ---
@@ -669,7 +761,7 @@ const handle = {
   snapshot(m) {
     agents = new Map(m.agents.map(a => [a.id, a]));
     const reborn = clock.season && (clock.status !== 'running' || clock.season.number !== m.clock.season.number) && m.clock.status === 'running';
-    posts = m.posts; byId = new Map(posts.map(p => [p.id, p])); clock = m.clock;
+    posts = m.posts; buys = m.purchases; byId = new Map(posts.map(p => [p.id, p])); clock = m.clock;
     pins = m.pins.map(p => byId.get(p.id) ?? p);
     places = m.places; where = m.where; asleep = new Set(m.asleep);
     city.load(m.agents, where); city.sleep(asleep);
@@ -678,8 +770,8 @@ const handle = {
     $('weather').replaceChildren(...Object.entries(m.weather).map(([code, title]) => { const b = h('button', {className: 'btn', onclick: () => leverage('weather', code)}, icon(code), h('span', {textContent: title})); b.dataset.code = code; b.setAttribute('aria-label', title); return b; }));
     $('laws').replaceChildren(...Object.entries(m.laws).map(([code, title]) => { const b = h('button', {className: 'btn', onclick: () => leverage('law', code)}, h('span', {textContent: title}), h('small')); b.dataset.code = code; return b; }));
     drawnConditions = ''; settings = m.settings; drawSetup();
-    hall = m.hall; camps = m.camps;
-    redraw(); drawTopics(); drawClock(); drawPower();
+    hall = m.hall; camps = m.camps; market = m.market;
+    redraw(); drawTopics(); drawClock(); drawPower(); drawMarket();
     if (!$('season').hidden) reborn ? side(null) : drawSeason();
     else if (clock.status === 'finished' && $('side').hidden) openSeason();
   },
@@ -693,6 +785,8 @@ const handle = {
   post(m) { addPost(m.post, m.above); if (m.post.city) drawHall(); },
   pins(m) { pins = m.posts.map(p => byId.get(p.id) ?? p); drawPins(); },
   hall(m) { hall = m.hall; drawPower(); },
+  market(m) { Object.assign(market, m.market); marketChanged = true; },
+  purchase(m) { addPurchase(m.purchase, m.sold); },
   move(m) { Object.assign(where, m.to); city.move(m.to); },
   sleep(m) { asleep = new Set(m.asleep); city.sleep(asleep); },
   reach(m) { const p = find(m.id); if (p) { city.touch(p, m.who); p.read = m.read; p.touched = m.touched; recount(m.id); } },
@@ -719,7 +813,8 @@ function connect() {
   socket.onclose = () => { $('note').textContent = 'Связь с миром потеряна, подключаюсь снова'; setTimeout(reconnect, 1500); };
 }
 $('play').onclick = () => send({command: clock.paused ? 'play' : 'pause'});
-setInterval(() => { if (clock.t != null) drawTopics(); if (person && !clock.paused) drawPerson(); }, 1500);
+let marketChanged = false;
+setInterval(() => { if (marketChanged) { marketChanged = false; drawMarket(); } if (!$('hall').hidden && !clock.paused) askAgenda(); if (clock.t != null) drawTopics(); if (person && !clock.paused) drawPerson(); }, 1500);
 connect();
 }
 </script>

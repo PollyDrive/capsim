@@ -172,7 +172,7 @@ def test_patrols_get_in_the_way_of_fraud():
 def test_people_petition_when_the_mayor_is_deaf(monkeypatch):
     engine = town()
     with_mayor(engine, "growth")
-    monkeypatch.setattr(politics, "needs", lambda _: {"payout": 0.6})
+    monkeypatch.setattr(politics, "needs", lambda *_: {"payout": 0.6})
     CouncilEvent(240.0).process(engine)
     assert not planned(engine, LawEvent)
     assert planned(engine, PetitionEvent)[0].law == "payout"

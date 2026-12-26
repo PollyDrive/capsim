@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 
 from ..domain import schedule
 from ..domain.feed import form_circles
+from ..domain.market import Market
 from ..domain.person import Person
 from ..domain.politics import CityHall
 from ..common.mechanics import MECHANICS, headcount
@@ -92,6 +93,8 @@ class SimulationEngine:
         # Казна, мэр и выборы
         self.hall = CityHall()
         self._hall_told: Optional[Dict[str, Any]] = None
+        # Лавки, завод и реклама
+        self.market = Market()
         # События, пришедшие извне: сработают немедленно
         self.interventions: List[BaseEvent] = []
 
@@ -449,9 +452,10 @@ class SimulationEngine:
         
         # Запланировать системные события
         self._schedule_system_events()
+        self.market.open(self)
 
         if self.journal:
-            self.journal.start(self.simulation_id, self.end_time, self.agents, self._hall_news())
+            self.journal.start(self.simulation_id, self.end_time, self.agents, self._hall_news(), self.market.news())
         
         logger.info(json.dumps({
             "event": "simulation_initialized",
@@ -780,7 +784,7 @@ class SimulationEngine:
             if self.journal:
                 before = self.journal.snapshot(self.agents)
                 event.process(self)
-                self.journal.event(event, before, self.agents, self._hall_news())
+                self.journal.event(event, before, self.agents, self._hall_news(), self.market.news())
             else:
                 event.process(self)
             
