@@ -19,7 +19,9 @@ jobs:
           python-version: "3.13"
           cache: pip
           cache-dependency-path: deploy/requirements*
-      - run: pip install -r deploy/requirements.in -r deploy/requirements-test.in -c deploy/requirements.txt
+      # Отдельно: у библиотек сервера проверяются хэши, у библиотек для тестов их нет
+      - run: pip install --require-hashes -r deploy/requirements.txt
+      - run: pip install -r deploy/requirements-test.in
       # Файлы проверяются отдельными процессами: механики хранятся в общем состоянии модуля
       - name: Run tests
         run: |
@@ -37,8 +39,8 @@ jobs:
       - run: docker build -f deploy/Dockerfile -t capsim-live .
       - name: Start it and wait until it is healthy
         run: |
-          hash=$(docker run --rm capsim-live python -c "import secrets; from capsim.live.auth import hash_password; print(hash_password(secrets.token_hex(16)))")
-          docker run -d --name live --read-only --tmpfs /tmp --cap-drop ALL -e CAPSIM_PASSWORD_HASH="$hash" -p 127.0.0.1:8010:8010 capsim-live
+          new_hash() { docker run --rm capsim-live python -c "import secrets; from capsim.live.auth import hash_password; print(hash_password(secrets.token_hex(16)))"; }
+          docker run -d --name live --read-only --tmpfs /tmp --cap-drop ALL -e CAPSIM_PASSWORD_HASH="$(new_hash)" -e CAPSIM_OWNER_PASSWORD_HASH="$(new_hash)" -p 127.0.0.1:8010:8010 capsim-live
           for _ in $(seq 30); do curl -fs localhost:8010/healthz && exit 0; sleep 1; done
           docker logs live; exit 1
 
