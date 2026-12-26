@@ -502,11 +502,15 @@ class World:
         if author:
             author["posts"] += 1
             self._remember(author["id"], record, "reply" if parent else "post", post_id=post["id"])
-        if self._waiting or (author and self.storyteller and self.storyteller.active):
+        if self._waiting or (author and self._claude_writes()):
             self._waiting.append(post)
             self._has_waiting.set()
         else:
             self._release(post)
+
+    def _claude_writes(self) -> bool:
+        """Запросы к Claude платные, поэтому без зрителей посты остаются с готовыми фразами."""
+        return bool(self._viewers and self.storyteller and self.storyteller.active)
 
     def _release(self, post: Dict[str, Any]) -> None:
         """Слова готовы: пост выходит в ленту."""
@@ -519,8 +523,11 @@ class World:
         """Раздаёт слова ожидающим постам: от Claude, а если он не успевает или занят, готовые."""
         while True:
             await self._has_waiting.wait()
-            while len(self._waiting) > MAX_WAITING_POSTS:
+            while len(self._waiting) > (MAX_WAITING_POSTS if self._claude_writes() else 0):
                 self._release(self._waiting.popleft())
+            if not self._waiting:
+                self._has_waiting.clear()
+                continue
 
             batch: List[Dict[str, Any]] = []
             for post in list(self._waiting)[:MAX_BATCH]:

@@ -196,6 +196,33 @@ def test_claude_writes_posts_in_order_and_journal_keeps_words(tmp_path):
     assert {r["post_id"] for r in records if r["type"] == "text"} == {p["id"] for p in written}
 
 
+def test_claude_is_not_called_while_nobody_watches():
+    async def until(ready):
+        async with asyncio.timeout(20):
+            while not ready():
+                await asyncio.sleep(0.02)
+
+    async def scenario():
+        claude = FakeClaude()
+        world = World(agents=30, days=1, storyteller=Storyteller(limit=1000, client=claude))
+        world.set_speed(SPEEDS[2])
+        await world.start()
+        try:
+            await until(lambda: len(world.posts) >= 5)
+            assert not claude.requests and not world._waiting
+
+            viewer = world.join()
+            await until(lambda: any(p["by_claude"] for p in world.posts.values()))
+
+            world.leave(viewer)
+            asked, known = len(claude.requests), len(world.posts)
+            await until(lambda: len(world.posts) >= known + 5)
+            assert len(claude.requests) == asked and world.status == "running"
+        finally:
+            await world.stop()
+    asyncio.run(scenario())
+
+
 def test_storyteller_survives_bad_answers_and_gives_up_without_access():
     async def scenario():
         odd = Storyteller(client=FakeClaude(lambda posts: [{"number": 9, "text": "мимо"}, {"number": 1, "text": " "}]))
