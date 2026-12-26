@@ -104,7 +104,8 @@ def test_affinity_ignores_topic_spelling():
     assert person.get_affinity_for_topic("SCIENCE") != person.get_affinity_for_topic("SPIRITUAL")
 
 
-def test_reading_is_applied_once():
+def test_reading_is_applied_once(monkeypatch):
+    monkeypatch.setattr("capsim.domain.events.notices", lambda *_: True)  # иначе читатель может пролистать пост
     engine = SimulationEngine(InMemoryRepository())
     simulation_id = uuid4()
     author, reader = (make_person("Teacher", simulation_id) for _ in range(2))

@@ -1,10 +1,11 @@
 """
 Вход по паролю для города, открытого в интернет.
 
-Пароль один на всех, кому его дали. На сервере лежит только его хэш из
-переменной CAPSIM_PASSWORD_HASH; получить его: python -m capsim.live.auth
-Вход запоминает подписанная кука. Ключ подписи выводится из хэша, поэтому новый
-пароль сразу закрывает все прежние входы.
+Паролей два: гостевой, один на всех, и хозяйский. На сервере лежат только их хэши
+из CAPSIM_PASSWORD_HASH и CAPSIM_OWNER_PASSWORD_HASH; получить их:
+python -m capsim.live.auth
+Вход запоминает подписанная кука, в ней же id посетителя. Ключ подписи выводится
+из хэша, поэтому новый пароль сразу закрывает входы, сделанные по прежнему.
 """
 
 import asyncio
@@ -23,8 +24,13 @@ from starlette.requests import HTTPConnection, Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from .gods import OWNER, Visitor
+
 HASH_VARIABLE = "CAPSIM_PASSWORD_HASH"
+OWNER_HASH_VARIABLE = "CAPSIM_OWNER_PASSWORD_HASH"
 COOKIE = "capsim_session"
+ID_COOKIE = "capsim_id"  # переживает выход, чтобы человек вернулся под своим именем
+VISITOR = "capsim_visitor"  # под этим ключом приложение находит посетителя в scope
 SESSION_SEC = 30 * 24 * 3600
 MIN_PASSWORD = 12
 MAX_FORM_BYTES = 4096
@@ -65,23 +71,27 @@ class Lock:
         except ValueError:
             kind = ""
         if kind != "scrypt" or len(self._salt) != 16 or len(self._expected) != 32:
-            raise ValueError(f"{HASH_VARIABLE} is broken, make a new one: python -m capsim.live.auth")
+            raise ValueError("password hash is broken, make a new one: python -m capsim.live.auth")
 
     def opens(self, password: str) -> bool:
         return hmac.compare_digest(_digest(password, self._salt), self._expected)
 
-    def _sign(self, until: str) -> str:
-        return hmac.new(self._expected, f"session|{until}".encode(), hashlib.sha256).hexdigest()
+    def seal(self, purpose: str, text: str) -> str:
+        """Текст с подписью: подделать или переставить в другую куку его нельзя."""
+        signature = hmac.new(self._expected, f"{purpose}|{text}".encode(), hashlib.sha256).hexdigest()
+        return f"{text}.{signature}"
 
-    def session(self) -> str:
-        until = str(int(time.time()) + SESSION_SEC)
-        return f"{until}.{self._sign(until)}"
+    def unseal(self, purpose: str, sealed: Optional[str]) -> Optional[str]:
+        text = (sealed or "").rpartition(".")[0]
+        return text if hmac.compare_digest(self.seal(purpose, text).encode(), (sealed or "").encode()) else None
 
-    def knows(self, session: Optional[str]) -> bool:
-        until, _, signature = (session or "").partition(".")
-        if not hmac.compare_digest(signature.encode(), self._sign(until).encode()):
-            return False
-        return int(until) > time.time()
+    def session(self, visitor_id: str) -> str:
+        return self.seal("session", f"{int(time.time()) + SESSION_SEC}.{visitor_id}")
+
+    def knows(self, session: Optional[str]) -> Optional[str]:
+        """Id посетителя, если его вход ещё действует."""
+        until, _, visitor_id = (self.unseal("session", session) or "").partition(".")
+        return visitor_id if visitor_id and int(until) > time.time() else None
 
 
 class Attempts:
@@ -125,9 +135,12 @@ def same_site(connection: HTTPConnection) -> bool:
 class Gate:
     """Пропускает к приложению только вошедших. Стоит перед всеми адресами, включая будущие."""
 
-    def __init__(self, app: ASGIApp, password_hash: str):
+    def __init__(self, app: ASGIApp, password_hash: str, owner_hash: Optional[str] = None,
+                 banned: Callable[[str], bool] = lambda _: False):
         self.app = app
-        self.lock = Lock(password_hash)
+        self.guests = Lock(password_hash)
+        self.owners = Lock(owner_hash) if owner_hash else None
+        self.banned = banned
         self.attempts = Attempts()
         self._checking = asyncio.Semaphore(2)  # проверка нарочно тяжёлая: 32 МБ памяти каждая
 
@@ -137,7 +150,8 @@ class Gate:
             return
 
         connection = HTTPConnection(scope)
-        path, inside = scope["path"], self.lock.knows(connection.cookies.get(COOKIE))
+        path, inside = scope["path"], self._recognize(connection.cookies.get(COOKIE))
+        scope = {**scope, VISITOR: inside}
         if scope["type"] == "websocket":
             if inside:
                 await self.app(scope, receive, send)
@@ -162,7 +176,13 @@ class Gate:
             response = JSONResponse({"detail": "login required"}, 401)
         await response(scope, receive, send)
 
-    async def _login(self, request: Request, inside: bool) -> Response:
+    def _recognize(self, session: Optional[str]) -> Optional[Visitor]:
+        if self.owners and self.owners.knows(session):
+            return OWNER
+        visitor_id = self.guests.knows(session)
+        return Visitor(visitor_id) if visitor_id and not self.banned(visitor_id) else None
+
+    async def _login(self, request: Request, inside: Optional[Visitor]) -> Response:
         if request.method in ("GET", "HEAD"):
             return RedirectResponse("/", 303) if inside else _page()
         if request.method != "POST" or not same_site(request):
@@ -178,13 +198,26 @@ class Gate:
         # Попытка списывается до проверки, чтобы пачка одновременных запросов не обошла счётчик
         self.attempts.spend(client)
         async with self._checking:
-            right = await asyncio.to_thread(self.lock.opens, password)
-        if not right:
+            # Гостевой пароль первым: если по ошибке задать два одинаковых, хозяином не станет никто
+            lock = self.guests if await asyncio.to_thread(self.guests.opens, password) else None
+            if not lock and self.owners and await asyncio.to_thread(self.owners.opens, password):
+                lock = self.owners
+        if not lock:
             return _page("Пароль не подошёл.", 401)
         self.attempts.forget(client)
+
+        cookies = {}
+        if lock is self.owners:
+            cookies[COOKIE] = lock.session(OWNER.id)
+        else:
+            visitor_id = lock.unseal("id", request.cookies.get(ID_COOKIE)) or secrets.token_urlsafe(9)
+            if self.banned(visitor_id):
+                return _page("Хозяин мира закрыл вам вход.", 403)
+            cookies[COOKIE], cookies[ID_COOKIE] = lock.session(visitor_id), lock.seal("id", visitor_id)
         response = RedirectResponse("/", 303)
-        response.set_cookie(COOKIE, self.lock.session(), max_age=SESSION_SEC, httponly=True,
-                            samesite="lax", secure=request.url.scheme == "https")
+        for name, value in cookies.items():
+            response.set_cookie(name, value, max_age=SESSION_SEC, httponly=True,
+                                samesite="lax", secure=request.url.scheme == "https")
         return response
 
 
@@ -234,13 +267,18 @@ class SafeHeaders:
 def main() -> None:
     from getpass import getpass
 
-    password = getpass("Пароль для входа: ")
-    if password != getpass("Ещё раз: "):
-        raise SystemExit("Пароли не совпали.")
-    try:
-        print(f"{HASH_VARIABLE}={hash_password(password)}")
-    except ValueError as problem:
-        raise SystemExit(f"Не годится: {problem}.")
+    chosen = {}
+    for variable, whose in ((HASH_VARIABLE, "гостей"), (OWNER_HASH_VARIABLE, "хозяина")):
+        password = getpass(f"Пароль для {whose}: ")
+        if password != getpass("Ещё раз: "):
+            raise SystemExit("Пароли не совпали.")
+        if password in chosen.values():
+            raise SystemExit("Не годится: у хозяина должен быть свой пароль.")
+        if len(password) < MIN_PASSWORD:
+            raise SystemExit(f"Не годится: в пароле должно быть хотя бы {MIN_PASSWORD} знаков.")
+        chosen[variable] = password
+    for variable, password in chosen.items():
+        print(f"{variable}={hash_password(password)}")
 
 
 if __name__ == "__main__":

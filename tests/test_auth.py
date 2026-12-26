@@ -1,5 +1,6 @@
 """Вход по паролю: что видно без него, как считаются попытки и какие команды не роняют сервер."""
 
+import os
 import re
 import subprocess
 import sys
@@ -10,7 +11,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from capsim.live import auth
 from capsim.live.app import create_app
-from capsim.live.auth import COOKIE, HASH_VARIABLE, Attempts, Lock, hash_password
+from capsim.live.auth import COOKIE, HASH_VARIABLE, OWNER_HASH_VARIABLE, Attempts, Lock, hash_password
 from capsim.live.world import World
 
 PASSWORD = "длинный тестовый пароль"
@@ -75,10 +76,11 @@ def test_attempts_are_counted_per_owner_and_expire(monkeypatch):
 
 
 def test_forged_and_old_sessions_are_refused(monkeypatch):
-    lock, session = Lock(HASH), Lock(HASH).session()
-    assert lock.knows(session)
-    until, signature = session.split(".")
-    for bad in (None, "", ".", "x.y", f"{int(until) + 1}.{signature}", f"{until}.", "9999999999.é"):
+    lock, session = Lock(HASH), Lock(HASH).session("гость")
+    assert lock.knows(session) == "гость"
+    until, who, signature = session.split(".")
+    for bad in (None, "", ".", "x.y", f"{int(until) + 1}.{who}.{signature}", f"{until}.owner.{signature}",
+                f"{until}.{who}.", "9999999999.é", lock.seal("id", f"{until}.{who}")):
         assert not lock.knows(bad), bad
     assert not Lock(hash_password("совсем другой пароль")).knows(session)
     monkeypatch.setattr(auth.time, "time", lambda: int(until) + 1)
@@ -132,6 +134,12 @@ def test_public_address_requires_a_password(monkeypatch):
     started = subprocess.run([sys.executable, "-B", "-m", "capsim.live", "--host", "0.0.0.0", "--port", "0"],
                              capture_output=True, text=True, timeout=30)
     assert started.returncode == 2 and HASH_VARIABLE in started.stderr
+
+
+def test_password_without_an_owner_does_not_start():
+    started = subprocess.run([sys.executable, "-B", "-m", "capsim.live", "--port", "0"], capture_output=True, text=True,
+                             timeout=30, env={**os.environ, HASH_VARIABLE: HASH, OWNER_HASH_VARIABLE: ""})
+    assert started.returncode == 2 and OWNER_HASH_VARIABLE in started.stderr
 
 
 def test_only_the_last_journals_are_kept(tmp_path):

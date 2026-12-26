@@ -11,12 +11,16 @@ from typing import Any, Dict, List, Optional
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse
 
-from .auth import Gate, SafeHeaders, same_site
+from .auth import VISITOR, Gate, SafeHeaders, same_site
+from .gods import OWNER, Refusal, Visitor
 from .world import World
 
 STATIC = Path(__file__).parent / "static"
 SCRIPTS = ("stage", "city")
 SEND_PERIOD_SEC = 0.1
+
+# Время, законы, настройки и порядок в мире решает только хозяин
+OWNER_COMMANDS = {"pause", "play", "speed", "law", "tune", "untune", "restart", "ban", "remove"}
 
 
 def _inline_scripts() -> List[str]:
@@ -26,10 +30,12 @@ def _inline_scripts() -> List[str]:
             for code in re.findall(r"<script>(.*?)</script>", page, re.S)]
 
 
-def create_app(world: World, password_hash: Optional[str] = None) -> FastAPI:
+def create_app(world: World, password_hash: Optional[str] = None,
+               owner_hash: Optional[str] = None) -> FastAPI:
     """
     Args:
-        password_hash: Хэш пароля для входа; без него страница открыта всем, кто до неё дотянется
+        password_hash: Хэш гостевого пароля; без него входа нет и каждый посетитель хозяин
+        owner_hash: Хэш пароля хозяина; без него все вошедшие гости
     """
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -38,8 +44,10 @@ def create_app(world: World, password_hash: Optional[str] = None) -> FastAPI:
         await world.stop()
 
     app = FastAPI(title="CAPSIM Live", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.world = world
     if password_hash:
-        app.add_middleware(Gate, password_hash=password_hash)
+        app.add_middleware(Gate, password_hash=password_hash, owner_hash=owner_hash,
+                           banned=lambda visitor_id: visitor_id in world.gods.banned)
     app.add_middleware(SafeHeaders, script_hashes=_inline_scripts)
 
     @app.get("/")
@@ -73,11 +81,16 @@ def create_app(world: World, password_hash: Optional[str] = None) -> FastAPI:
             return
 
         await socket.accept()
-        viewer = world.join()
+        visitor = socket.scope.get(VISITOR) or OWNER
+        viewer = world.join(visitor)
         sender = asyncio.create_task(_send(socket, viewer))
         try:
             while True:
-                await _control(world, await socket.receive_json())
+                message = await socket.receive_json()
+                try:
+                    await _control(world, visitor, message)
+                except Refusal as reason:
+                    world.tell(viewer, {"kind": "notice", "text": str(reason)})
         except WebSocketDisconnect:
             pass
         except (ValueError, TypeError, KeyError, AttributeError):  # не то, что шлёт наша страница
@@ -96,12 +109,19 @@ async def _send(socket: WebSocket, viewer: asyncio.Queue) -> None:
         messages = [await viewer.get()]
         while not viewer.empty():
             messages.append(viewer.get_nowait())
+        if None in messages:  # хозяин закрыл вход
+            await socket.close(code=1008)
+            return
         await socket.send_json(messages)
         await asyncio.sleep(SEND_PERIOD_SEC)
 
 
-async def _control(world: World, message: Any) -> None:
+async def _control(world: World, visitor: Visitor, message: Any) -> None:
     command = message.get("command") if isinstance(message, dict) else None
+    if not isinstance(command, str):
+        raise ValueError("bad command")
+    if command in OWNER_COMMANDS and not visitor.owner:
+        raise Refusal("Это может только хозяин мира.")
     if command == "pause":
         world.pause()
     elif command == "play":
@@ -109,13 +129,19 @@ async def _control(world: World, message: Any) -> None:
     elif command == "speed":
         world.set_speed(message.get("value"))
     elif command == "weather":
-        world.change_weather(message.get("value"))
+        world.change_weather(message.get("value"), visitor)
     elif command == "law":
-        world.pass_law(message.get("value"))
+        world.pass_law(message.get("value"), visitor)
     elif command == "news":
-        world.publish_news(message.get("text"), message.get("topic"), message.get("sentiment"))
+        world.publish_news(message.get("text"), message.get("topic"), message.get("sentiment"), visitor)
     elif command == "end":
-        world.end_condition(message.get("value"))
+        world.end_condition(message.get("value"), visitor)
+    elif command == "name":
+        world.name_god(message.get("value"), visitor)
+    elif command == "ban":
+        world.ban(message.get("value"))
+    elif command == "remove":
+        world.remove_news(message.get("value"))
     elif command == "tune":
         world.tune(message.get("value"))
     elif command == "untune":

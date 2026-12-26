@@ -9,7 +9,7 @@ import structlog
 import uvicorn
 
 from .app import create_app
-from .auth import HASH_VARIABLE
+from .auth import HASH_VARIABLE, OWNER_HASH_VARIABLE
 from .storyteller import DEFAULT_MODEL, Storyteller
 from .world import World
 
@@ -38,6 +38,9 @@ def main() -> None:
     password_hash = os.getenv(HASH_VARIABLE)
     if args.host not in LOOPBACK and not password_hash:
         parser.error(f"для --host {args.host} нужен пароль: задайте {HASH_VARIABLE} (python -m capsim.live.auth)")
+    owner_hash = os.getenv(OWNER_HASH_VARIABLE)
+    if password_hash and not owner_hash:
+        parser.error(f"у мира с паролем должен быть хозяин: задайте {OWNER_HASH_VARIABLE} (python -m capsim.live.auth)")
 
     # Движок пишет в лог каждое событие, для просмотра это лишнее
     logging.basicConfig(level=logging.WARNING)
@@ -51,12 +54,13 @@ def main() -> None:
             parser.error('для --claude нужен пакет: uv pip install --python venv/bin/python "anthropic>=1.5"')
 
     world = World(journal_dir=args.journal_dir, storyteller=storyteller, settings_path=args.settings,
+                  gods_path=args.journal_dir / "gods.json",
                   keep_journals=args.keep_journals)
     # Явно заданное в командной строке важнее сохранённого с экрана
     world.tuning.agents = args.agents or world.tuning.agents
     world.tuning.days = args.days or world.tuning.days
     print(f"Лента: http://localhost:{args.port}")
-    uvicorn.run(create_app(world, password_hash), host=args.host, port=args.port, log_level="warning",
+    uvicorn.run(create_app(world, password_hash, owner_hash), host=args.host, port=args.port, log_level="warning",
                 server_header=False, ws_max_size=MAX_MESSAGE_BYTES, proxy_headers=args.behind_proxy,
                 forwarded_allow_ips="*" if args.behind_proxy else None)
 

@@ -118,7 +118,9 @@ class Journal:
         if condition:
             city = condition()
             record["city"] = {"kind": city.kind, "code": city.code, "title": city.title,
-                              "text": event.text, "until": round(city.until, 3)}
+                              "text": event.text, "until": round(city.until, 3), "slot": city.slot}
+            if getattr(event, "god", None):
+                record["city"]["god"] = event.god
         if getattr(event, "slot", None):
             record["ended"] = event.slot
 
