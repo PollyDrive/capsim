@@ -81,6 +81,11 @@ class Person:
     inspiration: float = 0.0  # 0..1, тяга к саморазвитию
     inspired_by: Optional[str] = None  # тема, которая вдохновила
     desire: float = 0.0  # 0..1, желание покупать, разбуженное рекламой
+    greed: Optional[float] = None  # тяга к чужим деньгам; узнаётся, когда человек получает власть
+    comfort: Optional[float] = None  # каким достатком человек живёт последние дни: взгляды меняет он, а не зарплата за вечер
+    cheated: float = 0.0  # 0..1, обида на мошенников
+    trust: float = 0.0  # доверие мэру, от -1 до 1
+    sympathy: Dict[UUID, float] = field(default_factory=dict)  # к кандидатам, за время кампании
     on_mind: Optional[str] = None  # тема, о которой хочется написать
 
     # Склонность профессий к темам; запасной вариант, если карты из БД нет.
@@ -110,6 +115,8 @@ class Person:
             self.baseline_receptivity = float(self.trend_receptivity or 0.0)
         if self.baseline_finance is None:
             self.baseline_finance = float(self.financial_capability or 0.0)
+        if self.comfort is None:
+            self.comfort = float(self.financial_capability or 0.0)
         if self.baseline_status is None:
             self.baseline_status = float(self.social_status or 0.0)
         if self.day_time is None:
@@ -237,7 +244,8 @@ class Person:
             self.circle.remove(author_id)
 
     def calm_down(self) -> None:
-        """Вдохновение и желание покупать со временем проходят."""
+        """Вдохновение и желание покупать со временем проходят, к новому достатку привыкают."""
+        self.comfort += (float(self.financial_capability) - self.comfort) * MECHANICS["TONE"]["comfort_pace"]
         self.inspiration *= MECHANICS["INSPIRATION"]["fading"]
         self.desire *= MECHANICS["ADVERTISING"]["fading"]
 

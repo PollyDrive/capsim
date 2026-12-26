@@ -62,6 +62,10 @@ class Trend:
     # v1.9 sentiment
     sentiment: str = Sentiment.POSITIVE.value  # "Positive" | "Negative"
     
+    # Слова, если они важны для хода событий: речь кандидата, критика, петиция
+    speech: Optional[str] = None
+    purpose: Optional[str] = None  # campaign, critic или petition
+
     # Simulation metadata
     simulation_id: UUID = field(default_factory=uuid4)
     posted_at: Optional[float] = None  # минута симуляции, когда пост вышел
