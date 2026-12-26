@@ -105,7 +105,7 @@
           ]
         }
       ],
-      "title": " Real-time Attribute Evolution",
+      "title": "Изменения атрибутов за время симуляции реалтайм",
       "type": "gauge"
     },
     {
@@ -191,7 +191,7 @@
           "refId": "A"
         }
       ],
-      "title": "👥 Post Activity by Profession",
+      "title": "👥 Активность публикаций по профессиям ",
       "type": "barchart"
     },
     {
@@ -273,7 +273,7 @@
           ]
         }
       ],
-      "title": "Persons Count",
+      "title": "Всего людей",
       "type": "stat"
     },
     {
@@ -354,7 +354,7 @@
           ]
         }
       ],
-      "title": "Person attribute changes Count",
+      "title": "Всего было изменено атрибутов",
       "type": "stat"
     },
     {
@@ -414,7 +414,7 @@
           "refId": "A"
         }
       ],
-      "title": "Events Count",
+      "title": "Всего было событий",
       "type": "stat"
     },
     {
@@ -474,7 +474,7 @@
           "refId": "A"
         }
       ],
-      "title": "Trends Count",
+      "title": "Всего создано трендов",
       "type": "stat"
     },
     {
@@ -542,7 +542,7 @@
           "refId": "A"
         }
       ],
-      "title": "📝 Total Publications",
+      "title": "📝 Всего создано публикаций",
       "type": "stat"
     },
     {
@@ -610,7 +610,7 @@
           "refId": "A"
         }
       ],
-      "title": "🛒 Total Purchases",
+      "title": "🛒 Всего было совершено покупок",
       "type": "stat"
     },
     {
@@ -678,7 +678,7 @@
           "refId": "A"
         }
       ],
-      "title": "📚 Total SelfDev",
+      "title": "📚 Всего сделано саморазвитий",
       "type": "stat"
     },
     {
@@ -746,7 +746,7 @@
           "refId": "A"
         }
       ],
-      "title": "🔥 Average Virality Score",
+      "title": "🔥 Средний показатель виральности постов",
       "type": "stat"
     },
     {
@@ -828,73 +828,8 @@
           ]
         }
       ],
-      "title": " Attribute Changes Summary",
+      "title": "Суммарные изменения атрибутов",
       "type": "bargauge"
-    },
-    {
-      "datasource": {
-        "type": "loki",
-        "uid": "Loki"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "red",
-                "value": 80
-              }
-            ]
-          },
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 9,
-        "x": 0,
-        "y": 11
-      },
-      "id": 3,
-      "options": {
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto"
-      },
-      "pluginVersion": "9.2.0",
-      "targets": [
-        {
-          "datasource": {
-            "type": "loki",
-            "uid": "Loki"
-          },
-          "editorMode": "code",
-          "expr": "count_over_time({service_name=\"postgres\"} |~ \"INSERT INTO.*events\"[1m])",
-          "queryType": "",
-          "refId": "A"
-        }
-      ],
-      "title": "Events INSERTs per Minute",
-      "type": "stat"
     },
     {
       "datasource": {
@@ -961,7 +896,7 @@
           "refId": "A"
         }
       ],
-      "title": "💬 Total Trend Interactions",
+      "title": "💬 Всего откликов на тренды",
       "type": "stat"
     },
     {
@@ -1029,7 +964,7 @@
           "refId": "A"
         }
       ],
-      "title": "✍️ Unique Content Authors",
+      "title": "✍️ количество авторов с уникальными постами",
       "type": "stat"
     },
     {
@@ -1111,7 +1046,7 @@
           ]
         }
       ],
-      "title": "📈 Sentiment vs Topic Analysis",
+      "title": "📈 Эмоциональный окрас по темам",
       "type": "bargauge"
     },
     {
@@ -1197,7 +1132,7 @@
           ]
         }
       ],
-      "title": "📝 Post Sentiment Distribution",
+      "title": "📝 Каких эмоций больше",
       "type": "piechart"
     },
     {
@@ -1279,7 +1214,7 @@
           ]
         }
       ],
-      "title": "📊 Topic Popularity Distribution",
+      "title": "📊 Какая тема популярнее",
       "type": "bargauge"
     },
     {
@@ -1402,7 +1337,7 @@
           ]
         }
       ],
-      "title": "🛒 Purchase Actions by Profession & Level",
+      "title": "🛒 Кто что и сколько покупает",
       "type": "table"
     },
     {
@@ -1510,7 +1445,7 @@
           ]
         }
       ],
-      "title": "📚 Self-Development Actions by Profession",
+      "title": "📚 Количество саморазвитий по профессиям",
       "type": "barchart"
     },
     {
@@ -1592,7 +1527,7 @@
           ]
         }
       ],
-      "title": " Attribute Changes by Profession",
+      "title": " Изменения атрибутов по профессиям",
       "type": "table"
     },
     {
@@ -1678,7 +1613,7 @@
           ]
         }
       ],
-      "title": "📡 Coverage Level Distribution",
+      "title": "📡 Уровень покрытия публикаций",
       "type": "piechart"
     },
     {
@@ -1760,7 +1695,7 @@
           ]
         }
       ],
-      "title": "📚 Topic Diversity Metrics",
+      "title": "📚 Метрики публикаций",
       "type": "bargauge"
     },
     {
@@ -1828,7 +1763,7 @@
           "refId": "A"
         }
       ],
-      "title": "🔋 Total Energy Recovery",
+      "title": "🔋 Всего восстановлений энергии",
       "type": "stat"
     }
   ],

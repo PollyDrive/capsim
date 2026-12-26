@@ -94,55 +94,35 @@ services:
     networks:
       - default
 
-  grafana:
-    image: grafana/grafana:9.2.0
-    ports:
-      - "3000:3000"
-    env_file:
-      - .env
-    environment:
-      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD}
-      - GF_USERS_ALLOW_SIGN_UP=false
-      # Включаем unified alerting
-      - GF_UNIFIED_ALERTING_ENABLED=true
-      - GF_ALERTING_ENABLED=false
-      # Настройки для email уведомлений
-      - GF_SMTP_ENABLED=true
-      - GF_SMTP_HOST=smtp.gmail.com:587
-      - GF_SMTP_USER=${GRAFANA_SMTP_USER:-your-email@gmail.com}
-      - GF_SMTP_PASSWORD=${GRAFANA_SMTP_PASSWORD:-your-app-password}
-      - GF_SMTP_FROM_ADDRESS=${GRAFANA_SMTP_FROM:-your-email@gmail.com}
-      - GF_SMTP_FROM_NAME=CAPSIM Performance Monitoring
-    volumes:
-      - grafana_data:/var/lib/grafana
-      - ./monitoring/grafana-datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml
-      - ./monitoring/grafana/dashboards/dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml
-      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards
-      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning
-    depends_on:
-      - loki
+  # grafana:
+  #   image: grafana/grafana:9.2.0
+  #   ports:
+  #     - "3000:3000"
+  #   env_file:
+  #     - .env
+  #   environment:
+  #     - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD}
+  #     - GF_USERS_ALLOW_SIGN_UP=false
+  #     # Включаем unified alerting
+  #     - GF_UNIFIED_ALERTING_ENABLED=true
+  #     - GF_ALERTING_ENABLED=false
+  #     # Настройки для email уведомлений
+  #     - GF_SMTP_ENABLED=true
+  #     - GF_SMTP_HOST=smtp.gmail.com:587
+  #     - GF_SMTP_USER=${GRAFANA_SMTP_USER:-your-email@gmail.com}
+  #     - GF_SMTP_PASSWORD=${GRAFANA_SMTP_PASSWORD:-your-app-password}
+  #     - GF_SMTP_FROM_ADDRESS=${GRAFANA_SMTP_FROM:-your-email@gmail.com}
+  #     - GF_SMTP_FROM_NAME=CAPSIM Performance Monitoring
+  #   volumes:
+  #     - grafana_data:/var/lib/grafana
+  #     - ./monitoring/grafana-datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml
+  #     - ./monitoring/grafana/dashboards/dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml
+  #     - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards
+  #     - ./monitoring/grafana/provisioning:/etc/grafana/provisioning
+  #   depends_on:
+  #     - loki
 
-  prometheus:
-    image: prom/prometheus:v2.40.0
-    ports:
-      - "9091:9090"
-    volumes:
-      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
-      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml
-      - prometheus_data:/prometheus
-    command:
-      - '--config.file=/etc/prometheus/prometheus.yml'
-      - '--storage.tsdb.path=/prometheus'
-      - '--web.console.libraries=/etc/prometheus/console_libraries'
-      - '--web.console.templates=/etc/prometheus/consoles'
-      - '--storage.tsdb.retention.time=200h'
-      - '--web.enable-lifecycle'
-    depends_on:
-      - app
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    networks:
-      - default
+
 
   # cadvisor:
   #   image: gcr.io/cadvisor/cadvisor:v0.47.0
@@ -162,22 +142,10 @@ services:
   #   networks:
   #     - default
 
-  postgres-exporter:
-    image: prometheuscommunity/postgres-exporter:latest
-    container_name: postgres-exporter
-    restart: unless-stopped
-    ports:
-      - "9187:9187"
-    environment:
-      DATA_SOURCE_NAME: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}?sslmode=disable"
-    # depends_on:
-    #   - postgres
-    networks:
-      - default
+
 
 volumes:
   postgres_data:
   grafana_data:
   loki_data:
   promtail_data:
-  prometheus_data:
