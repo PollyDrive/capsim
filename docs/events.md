@@ -24,11 +24,12 @@
 
 ### 2. Системные события (фиксированные интервалы)
 ```python
-# Восстановление энергии каждые 6 часов
-EnergyRecoveryEvent(timestamp=current_time + 360.0)
+# Сон, отдых и работа меняют силы каждые 20 минут
+EnergyRecoveryEvent(timestamp=current_time + 20.0)
 
-# Ежедневный сброс временных бюджетов  
-DailyResetEvent(timestamp=current_time + 1440.0)
+# Подъём и зарплата: у каждого по своему расписанию (см. work_hours_integration.md)
+WakeUpEvent(timestamp=wake, agent_id=agent.id)
+PaydayEvent(timestamp=shift_end, agent_id=agent.id)
 
 # Сохранение дневной статистики
 SaveDailyTrendEvent(timestamp=current_time + 1440.0)
@@ -108,7 +109,7 @@ next_response = current_time + random.expovariate(1.0/15.0)  # λ=15 минут
 | Event | Frequency | Description | Implementation |
 |-------|-----------|-------------|----------------|
 | **EnergyRecoveryEvent** | 24h | Восстановление энергии агентов | Direct method call |
-| **DailyResetEvent** | 24h | Сброс временных бюджетов | Direct method call |
+| **WakeUpEvent** | при подъёме | Новый день: время, расходы, счётчики | Direct method call |
 | **SaveDailyTrend** | 24h | Сохранение дневной статистики | Direct method call |
 | **ArchiveInactiveTrends** | 24h | Архивирование неактивных трендов (3+ дня) | Direct method call |
 

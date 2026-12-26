@@ -75,16 +75,13 @@ class EconomicBalanceConfig:
                 "purchase_action": 0.1,
                 "selfdev_action": 0.4
             },
-            "NIGHT_RECOVERY": {
-                "energy_bonus": 1.2,
-                "financial_bonus": 1.0,
-                "time_full_restore": True
+            "NEW_DAY": {
+                "status_fading": 0.25
             },
             "BALANCE_SETTINGS": {
                 "enable_income_system": True,
                 "enable_daily_expenses": True,
-                "enable_energy_costs": True,
-                "enable_night_recovery": True
+                "enable_energy_costs": True
             }
         }
     
@@ -104,9 +101,14 @@ class EconomicBalanceConfig:
         return self.config.get("ENERGY_COSTS", {})
     
     @property
-    def night_recovery(self) -> Dict:
-        """Параметры ночного восстановления."""
-        return self.config.get("NIGHT_RECOVERY", {})
+    def new_day(self) -> Dict:
+        """Что меняется с наступлением нового дня."""
+        return self.config.get("NEW_DAY", {})
+
+    @property
+    def daily_benefit(self) -> Dict[str, float]:
+        """Пособие по профессиям."""
+        return self.config.get("DAILY_BENEFIT", {})
     
     @property
     def max_time_budget(self) -> Dict[str, float]:
@@ -233,92 +235,37 @@ class EconomicBalanceManager:
         
         return total_cost
     
-    def perform_night_recovery(self, person: "Person", income_factor: float = 1.0) -> Dict[str, float]:
-        """
-        Выполняет ночное восстановление ресурсов агента.
-        
-        Args:
-            person: Агент
-            income_factor: Во сколько раз законы изменили доход
-            
-        Returns:
-            Словарь с примененными изменениями
-        """
-        if not self.config.balance_settings.get("enable_night_recovery", True):
-            return {}
-            
-        changes = {}
-        
-        # 1. Восстановление времени
-        if self.config.night_recovery.get("time_full_restore", True):
-            max_time = self.config.max_time_budget.get(person.profession, 3.0)
-            old_time = person.time_budget or 0.0
-            person.time_budget = person.day_time = max_time
-            changes["time_budget"] = max_time - old_time
-        
-        # 2. Восстановление энергии
-        energy_bonus = self.config.night_recovery.get("energy_bonus", 1.2)
-        current_energy = person.energy_level or 0.0
-        energy_recovery = energy_bonus * (5.0 - current_energy)
-        old_energy = current_energy
-        person.energy_level = min(5.0, current_energy + energy_recovery)
-        changes["energy_level"] = person.energy_level - old_energy
-        
-        # 3. Начисление дохода (если был рост социального статуса)
-        person_id = str(person.id)
-        status_delta = self._daily_status_changes.get(person_id, 0.0)
-        
-        if status_delta > 0 and hasattr(person, 'actions_today') and person.actions_today >= 3:
-            income = self.calculate_daily_income(person)
-            financial_bonus = self.config.night_recovery.get("financial_bonus", 1.0)
-            total_income = income * financial_bonus * income_factor
-            
-            old_financial = person.financial_capability or 0.0
-            person.financial_capability = old_financial + total_income
-            changes["financial_capability"] = total_income
-        
-        # 4. Списание обязательных расходов
-        expenses = self.calculate_daily_expenses(person)
-        old_financial = person.financial_capability or 0.0
-        person.financial_capability = max(0.0, old_financial - expenses)
-        changes["daily_expenses"] = old_financial - person.financial_capability
-        
-        person.financial_capability = min(5.0, person.financial_capability)
+    def start_day(self, person: "Person") -> None:
+        """Новый день после сна: свежее время, обязательные расходы и пособие, счётчики с нуля."""
+        person.time_budget = person.day_time = self.config.max_time_budget.get(person.profession, 3.0)
+        money = (person.financial_capability or 0.0) + self.config.daily_benefit.get(person.profession, 0.0)
+        person.financial_capability = min(5.0, max(0.0, money - self.calculate_daily_expenses(person)))
 
         # Слава и позор забываются: статус возвращается к привычному
-        fading = self.config.night_recovery.get("status_fading", 0.0)
-        status_change = ((person.baseline_status or 0.0) - (person.social_status or 0.0)) * fading
-        if status_change:
-            person.social_status = (person.social_status or 0.0) + status_change
-            changes["social_status"] = status_change
+        fading = self.config.new_day.get("status_fading", 0.0)
+        person.social_status += ((person.baseline_status or 0.0) - (person.social_status or 0.0)) * fading
 
-        # 5. Сброс дневных счетчиков
-        if hasattr(person, 'purchases_today'):
-            person.purchases_today = 0
-        if hasattr(person, 'actions_today'):
-            person.actions_today = 0
-        
-        # Сброс отслеживания изменений статуса
-        if person_id in self._daily_status_changes:
-            del self._daily_status_changes[person_id]
-        
-        logger.info(f"Night recovery for {person.profession}: {changes}")
-        
-        # Записываем метрики ночного восстановления
-        try:
-            from .metrics import record_night_recovery
-            if changes:
-                if "time_budget" in changes:
-                    record_night_recovery("time_budget")
-                if "energy_level" in changes:
-                    record_night_recovery("energy_level")
-                if "financial_capability" in changes:
-                    record_night_recovery("financial_capability")
-        except ImportError:
-            pass
-        
-        return changes
-    
+        person.purchases_today = 0
+        person.actions_today = 0
+        person.last_purchase_ts = {}
+        self._daily_status_changes.pop(str(person.id), None)
+
+    def pay_shift(self, person: "Person", share: float, income_factor: float = 1.0) -> float:
+        """
+        Платит за смену.
+
+        Args:
+            share: Какую часть смены человек отработал (0..1)
+            income_factor: Во сколько раз законы изменили доход
+
+        Returns:
+            Сколько денег прибавилось
+        """
+        before = person.financial_capability or 0.0
+        earned = self.calculate_daily_income(person) * max(0.0, min(1.0, share)) * income_factor
+        person.financial_capability = min(5.0, before + earned)
+        return person.financial_capability - before
+
     def track_status_change(self, person: "Person", delta: float) -> None:
         """
         Отслеживает изменения социального статуса за день.
@@ -340,34 +287,6 @@ class EconomicBalanceManager:
         except ImportError:
             pass
     
-    def is_night_time(self, current_time: float) -> bool:
-        """
-        Проверяет, является ли текущее время ночным.
-        
-        Args:
-            current_time: Текущее время симуляции в минутах
-            
-        Returns:
-            True если ночное время (00:00-08:00)
-        """
-        day_time = current_time % 1440  # минуты в дне
-        return 0 <= day_time < 480  # 00:00 - 08:00 (8 часов = 480 минут)
-    
-    def should_trigger_night_recovery(self, current_time: float, last_recovery_time: float) -> bool:
-        """
-        Определяет, нужно ли запустить ночное восстановление.
-        
-        Args:
-            current_time: Текущее время симуляции
-            last_recovery_time: Время последнего восстановления
-            
-        Returns:
-            True если нужно запустить восстановление
-        """
-        # Проверяем, прошли ли сутки с последнего восстановления
-        time_diff = current_time - last_recovery_time
-        return time_diff >= 1440  # 24 часа = 1440 минут
-
 
 # Глобальный экземпляр менеджера
 economic_balance_manager = EconomicBalanceManager()

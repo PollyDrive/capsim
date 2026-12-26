@@ -31,6 +31,7 @@ h1{font-size:15px;font-weight:700;margin-inline-end:10px}
 #clock{font-size:26px;font-weight:600;line-height:1.1;font-variant-numeric:tabular-nums;white-space:nowrap}
 #when{flex:1;min-width:200px}#note{line-height:1.3}
 #play{min-width:142px}
+.routine{margin:0 0 12px;line-height:1.4}
 #speeds{display:flex;align-items:center}#speeds .btn{padding:0 11px}#speeds span{padding-inline-end:6px}
 
 #flow{overflow-y:auto;overscroll-behavior:contain;border-right:1px solid var(--line);padding:0 16px 40px;position:relative}
@@ -180,14 +181,14 @@ const MAX_POSTS = 600, MAX_SHOWN = 120;
 
 let agents = new Map(), posts = [], byId = new Map(), waiting = [], topic = null, person = null, clock = {}, socket;
 const cards = new Map();
-let places = {}, where = {};
+let places = {}, where = {}, asleep = new Set();
 const HINT = 'Нажмите на человека, чтобы узнать о нём больше';
 const city = makeCity($('city'), {
   color: agent => JOBS[agent.profession][1],
   open: id => openPerson(id),
   hint(hit) {
     $('where').classList.toggle('idle', !hit);
-    if (hit?.person) { const a = agents.get(hit.person); $('where').textContent = `${a.name}, ${JOBS[a.profession][0].toLowerCase()}. ${hit.walking ? 'Идёт сюда: ' : ''}${places[where[a.id]]}`; }
+    if (hit?.person) { const a = agents.get(hit.person); $('where').textContent = `${a.name}, ${JOBS[a.profession][0].toLowerCase()}. ${hit.walking ? 'Идёт сюда: ' : ''}${places[where[a.id]]}${asleep.has(a.id) ? ', спит' : ''}`; }
     else if (hit?.place) $('where').textContent = `${places[hit.place]}: ${hit.count ? `${hit.count} ${plural(hit.count, 'человек', 'человека', 'человек')}` : 'никого'}`;
     else $('where').textContent = HINT;
   }});
@@ -321,7 +322,7 @@ function drawClock() {
   }
   $('play').disabled = clock.status !== 'running';
   $('note').textContent = clock.status === 'finished' ? 'История мира закончилась' : clock.status === 'failed' ? 'Мир остановился из-за ошибки'
-    : clock.paused ? 'Время остановлено' : clock.night ? 'Ночь, все спят. Проматываю до утра' : `Живут ${agents.size} ${plural(agents.size, 'человек', 'человека', 'человек')}`;
+    : clock.paused ? 'Время остановлено' : `Живут ${agents.size} ${plural(agents.size, 'человек', 'человека', 'человек')}${asleep.size ? `, спят ${asleep.size}` : ''}`;
   city.clock(clock);
   drawConditions();
   for (const b of $('speeds').querySelectorAll('button')) b.setAttribute('aria-pressed', b.value == clock.speed);
@@ -377,10 +378,19 @@ async function openPerson(id) {
 function side(id) { $('who').hidden = id !== 'who'; $('setup').hidden = id !== 'setup'; $('side').hidden = !id; }
 function closePerson() { person = null; city.select(null); if (!$('who').hidden) side(null); }
 const LIFE = {
+  wake: () => 'Просыпается: начался новый день', payday: () => 'День отработан, пришли деньги',
   post: i => `Пишет: ${i.text}`, reply: i => `Отвечает: ${i.text}`,
   touched: i => `Задело: «${i.text}» (${nameOf(i.author_id)})`, read: i => `Читает: «${i.text}» (${nameOf(i.author_id)})`,
   scammed: i => `Верит мошеннику и теряет деньги: «${i.text}» (${nameOf(i.author_id)})`,
   purchase: i => i.item ? `Покупка: ${i.item}` : `Покупает ${GOODS[i.level]}`, selfdev: i => VIRTUES[i.virtue] ?? 'Занимается саморазвитием'};
+const DOING = {sleep: 'спит', work: 'на смене', lunch: 'обедает', free: 'свободное время'}, KINDS = {lark: 'Жаворонок', usual: 'Обычный режим', owl: 'Сова'};
+const hhmm = m => { const t = Math.round((m + 1440) % 1440 / 5) * 5 % 1440; return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; };
+function routine(p) {
+  const r = p.routine;
+  if (!r) return '';
+  const study = p.profession === 'Student', work = r.shift ? `${study ? 'учёба' : 'смена'} ${hhmm(r.shift[0])}–${hhmm(r.shift[1])}` : 'без работы';
+  return `Сейчас ${study && p.doing === 'work' ? 'на учёбе' : DOING[p.doing]}. ${r.nocturnal ? 'Живёт ночью' : KINDS[r.chronotype]}, ${work}, сон ${hhmm(r.bed)}–${hhmm(r.wake)}`;
+}
 async function drawPerson() {
   const id = person, answer = await fetch(`/api/agents/${id}`);
   if (person !== id) return;
@@ -393,6 +403,7 @@ async function drawPerson() {
     h('div', {className: 'top'}, face(p),
       h('div', {}, h('h2', {textContent: p.name}), h('small', {className: 'soft', textContent: `${JOBS[p.profession][0]}, ${places[where[p.id]]}, ${p.posts} ${plural(p.posts, 'пост', 'поста', 'постов')}`})),
       shut(closePerson)),
+    h('p', {className: 'soft routine', textContent: routine(p)}),
     ...Object.entries(STATE).map(([k, label]) => {
       const fill = h('i', {className: 's'}); fill.style.width = p.state[k] / 5 * 100 + '%';
       return h('div', {className: 'state'}, h('span', {textContent: label}), h('b', {textContent: p.state[k].toFixed(1).replace('.', ',')}), h('span', {className: 'bar'}, fill));
@@ -470,8 +481,8 @@ const handle = {
   snapshot(m) {
     agents = new Map(m.agents.map(a => [a.id, a]));
     posts = m.posts; byId = new Map(posts.map(p => [p.id, p])); clock = m.clock;
-    places = m.places; where = m.where;
-    city.load(m.agents, where);
+    places = m.places; where = m.where; asleep = new Set(m.asleep);
+    city.load(m.agents, where); city.sleep(asleep);
     if (person && !agents.has(person)) closePerson();
     $('speeds').replaceChildren(h('span', {className: 'soft', textContent: 'час мира за'}), ...m.speeds.map(v => h('button', {className: 'btn', value: v, textContent: hourLasts(v), title: `Час мира за ${hourLasts(v)}`, onclick: () => send({command: 'speed', value: v})})));
     $('weather').replaceChildren(...Object.entries(m.weather).map(([code, title]) => { const b = h('button', {className: 'btn', onclick: () => leverage('weather', code)}, icon(code), h('span', {textContent: title})); b.dataset.code = code; b.setAttribute('aria-label', title); return b; }));
@@ -483,6 +494,7 @@ const handle = {
   settings(m) { settings = m.settings; if (tab === 'mechanics' && !$('setup').matches(':has(input:active)')) { const id = document.activeElement?.id; drawSetup(); if (id && !$('setup').hidden) $(id)?.focus({preventScroll: true}); } },
   post(m) { addPost(m.post); },
   move(m) { Object.assign(where, m.to); city.move(m.to); },
+  sleep(m) { asleep = new Set(m.asleep); city.sleep(asleep); },
   reach(m) { const p = byId.get(m.id); if (p) { city.touch(p, m.who); p.read = m.read; p.touched = m.touched; cards.get(m.id)?.count(); } },
 };
 function connect() {

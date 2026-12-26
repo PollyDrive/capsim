@@ -184,6 +184,7 @@ async def test_energy_recovery_event(mock_db_repo):
             agent.energy_level = 2.0  # Низкая энергия
         else:
             agent.energy_level = 4.0  # Высокая энергия
+        agent.routine = None  # не на смене и не спит
     
     # Создаем событие восстановления
     event = EnergyRecoveryEvent(timestamp=360.0)
@@ -191,9 +192,9 @@ async def test_energy_recovery_event(mock_db_repo):
     # Обрабатываем событие
     await engine._process_event(event)
     
-    # Проверяем восстановление энергии (EnergyRecoveryEvent добавляет 0.12 энергии)
-    assert engine.agents[0].energy_level >= 2.12  # 2.0 + 0.12
-    assert engine.agents[1].energy_level >= 2.12  # 2.0 + 0.12
+    # Проверяем восстановление энергии (на отдыхе добавляется WORK.rest)
+    assert engine.agents[0].energy_level > 2.0
+    assert engine.agents[1].energy_level > 2.0
     assert engine.agents[2].energy_level >= 4.0
     
     # Проверяем что запланировано следующее восстановление

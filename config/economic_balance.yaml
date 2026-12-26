@@ -80,18 +80,14 @@ STATUS_LOSSES:
   inactivity_penalty: -0.05
   excessive_purchases: -0.1
 
-# Ночное восстановление (00:00-08:00)
-NIGHT_RECOVERY:
-  energy_bonus: 1.2
-  financial_bonus: 1.0
-  time_full_restore: true
-  status_fading: 0.25  # какую долю отклонения от привычного статуса стирает ночь
-  reset_daily_counters: true
-  
-  income_conditions:
-    social_status_growth: true
-    minimum_activity: 3
-    
+# Новый день наступает, когда человек просыпается
+NEW_DAY:
+  status_fading: 0.25  # какую долю отклонения от привычного статуса стирает сон
+
+# Пособие, которое приходит утром тем, у кого нет зарплаты
+DAILY_BENEFIT:
+  Unemployed: 0.7
+
 # Максимальные значения time_budget по профессиям (для ночного восстановления)
 MAX_TIME_BUDGET:
   Businessman: 3.0
@@ -112,22 +108,14 @@ MAX_TIME_BUDGET:
   Athlete: 3.0
   Fraudster: 4.0
 
-# Настройки дневного/ночного цикла
-DAY_NIGHT_CYCLE:
-  day_start: 8
-  day_end: 24
-  night_activity_chance: 0.2
-  
 # Балансировочные параметры
 BALANCE_SETTINGS:
   enable_income_system: true
   enable_daily_expenses: true
   enable_energy_costs: true
-  enable_night_recovery: true
   enable_status_system: true
   
   debug_economic_events: false
-  log_night_recovery: false
   
 # Пороги для алертов мониторинга
 MONITORING_THRESHOLDS:

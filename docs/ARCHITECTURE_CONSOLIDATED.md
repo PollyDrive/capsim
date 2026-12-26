@@ -76,7 +76,7 @@ capsim/
 ### 5. Time Management
 - **Симуляционное время** в минутах от начала симуляции
 - **Human time conversion**: `convert_sim_time_to_human()` (08:00 = начало)
-- **Work hours check**: `is_work_hours()` для ограничения активности агентов
+- **Сон и работа**: личное расписание в `capsim/domain/schedule.py`
 - **Real-time clock**: синхронизация с настенными часами
 
 ## Схема базы данных

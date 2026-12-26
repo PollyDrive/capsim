@@ -35,7 +35,7 @@ try:
     from capsim.domain.person import Person
     from capsim.domain.trend import Trend
     from capsim.domain.events import (
-        PublishPostAction, EnergyRecoveryEvent, DailyResetEvent,
+        PublishPostAction, EnergyRecoveryEvent, WakeUpEvent,
         BaseEvent, EventPriority
     )
     from capsim.engine.simulation_engine import SimulationEngine, SimulationContext
@@ -426,7 +426,7 @@ def create_test_events(num_events: int = 10):
         elif i % 3 == 1:
             event = EnergyRecoveryEvent(float(i * 60))
         else:
-            event = DailyResetEvent(float(i * 1440))
+            event = WakeUpEvent(float(i * 1440), uuid4())
             
         events.append(event)
         

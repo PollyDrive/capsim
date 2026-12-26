@@ -36,11 +36,6 @@ EFFECTS:
       time_budget: -0.10         # Согласно ТЗ v1.9 (time_cost)
       social_status: 0.20        # Согласно ТЗ v1.9 (social_bonus)
 
-# Night recovery bonuses (v1.9 daily cycle)
-NIGHT_RECOVERY:
-  energy_bonus: 1.2
-  financial_bonus: 1.0
-
 # Восстановление интереса к ленте: доля разрыва с личной нормой,
 # которую агент закрывает за каждые 20 минут симуляции
 RECEPTIVITY:

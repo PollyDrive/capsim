@@ -1,23 +1,28 @@
 """Тесты расстановки жителей по городу."""
 
 import re
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import yaml
 from fastapi.testclient import TestClient
 
+from capsim.domain.schedule import Routine
 from capsim.live.app import create_app
 from capsim.live.town import HOMES, PLACES, VIRTUES, WORK, Errand, Habits, errand_place, habits, whereabouts
 from capsim.live.voice import PROFESSION_VOICE
 from capsim.live.world import JOB_NAMES, SPEEDS, World
 
 MORNING, EVENING, NIGHT = 3 * 60, 11.5 * 60, 18 * 60
-DOCTOR = Habits("home3", "hospital", 0)
+DAY_SHIFT = Routine("doctor", "usual", False, bed=-30.0, wake=430.0, shift=(480.0, 1080.0))
+DOCTOR = Habits("home3", "hospital", DAY_SHIFT)
+NIGHT_DOCTOR = Habits("home3", "hospital", Routine("owl", "owl", True, bed=525.0, wake=990.0, shift=(1200.0, 1920.0)))
 OUTDOORS = {"park", "square", "stadium"}
 
 
 def person(number=0, energy=5.0):
-    return {"id": f"agent-{number}", "profession": "Doctor", "state": {"energy_level": energy}}
+    return {"id": f"agent-{number}", "profession": "Doctor", "state": {"energy_level": energy},
+            "routine": asdict(DAY_SHIFT)}
 
 
 def test_every_profession_has_a_place_and_map_shows_all_places():
@@ -37,6 +42,14 @@ def test_day_goes_from_work_to_leisure_to_home():
     assert len({whereabouts(person(i), DOCTOR, EVENING, set()) for i in range(40)}) > 3
     assert whereabouts(person(), DOCTOR, NIGHT, set()) == "home3"
     assert whereabouts(person(energy=0.5), DOCTOR, EVENING, set()) == "home3"
+
+
+def test_night_shift_works_while_others_sleep():
+    assert whereabouts(person(), NIGHT_DOCTOR, NIGHT + 60, set()) == "hospital"
+    assert whereabouts(person(), NIGHT_DOCTOR, MORNING, set()) == "home3"
+    idle = Habits("home3", None, replace(NIGHT_DOCTOR.routine, shift=None))
+    places = {whereabouts(person(i), idle, NIGHT, set()) for i in range(40)}
+    assert places == {"cafe", "square", "park", "home3"}
 
 
 def test_weather_and_laws_move_people():

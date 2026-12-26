@@ -24,7 +24,7 @@ function makeCity(canvas, {color, open, hint}) {
   const road = i => i * STEP + ROAD / 2;
 
   let people = new Map(), selected = null, hovered = null, bubble = null, marks = [], lines = [];
-  let W = 0, H = 0, now = 0, last = 0, time = {hour: 8, paused: false, speed: 1}, codes = new Set();
+  let W = 0, H = 0, now = 0, last = 0, time = {hour: 8, paused: false, speed: 1}, codes = new Set(), asleep = new Set();
 
   // --- город: [вид материала] 0 штукатурка, 1 окна, 2 стекло, 3 витрина, 4 кровля, 5 зелень, 6 вода, 7 свет, 8 земля, 10 глянец ---
   const heights = {};
@@ -342,9 +342,10 @@ function makeCity(canvas, {color, open, hint}) {
     if (area.bottom < 0 || !area.width || !area.height) return;
     now += dt; fit(); glide();
 
-    const count = {}, awake = time.hour >= 6 && time.hour < 23 ? 1 : time.hour >= 23 ? .5 : .08, lit = new Float32Array(26);
-    people.forEach(p => { if (p.path.length < 2) count[p.place] = (count[p.place] ?? 0) + 1; });
-    for (const b of blocks) { b.busy = count[b.id] ?? 0; lit[b.n] = b.id.startsWith('home') ? (b.busy ? .75 * awake : .04) : b.busy ? .8 : .1; }
+    // Окна горят там, где кто-то не спит
+    const count = {}, up = {}, awake = people.size ? 1 - asleep.size / people.size : 1, lit = new Float32Array(26);
+    people.forEach(p => { if (p.path.length < 2) { count[p.place] = (count[p.place] ?? 0) + 1; if (!asleep.has(p.id)) up[p.place] = (up[p.place] ?? 0) + 1; } });
+    for (const b of blocks) { b.busy = count[b.id] ?? 0; lit[b.n] = b.id.startsWith('home') ? (up[b.id] ? .2 + .55 * up[b.id] / b.busy : .03) : b.busy ? .8 : .1; }
     lit[25] = .06 + .44 * awake;
 
     stage.moving.clear(); traffic(dt); people.forEach(p => { if (!inside(p)) figure(p); });
@@ -418,6 +419,7 @@ function makeCity(canvas, {color, open, hint}) {
       }));
       marks = []; lines = []; bubble = null;
     },
+    sleep(ids) { asleep = ids; },
     move(to) { for (const [id, place] of Object.entries(to)) if (people.has(id)) go(people.get(id), place); },
     say(post) {
       marks.push({id: post.author_id, tone: post.sentiment, age: 0});

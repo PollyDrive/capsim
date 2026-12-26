@@ -11,6 +11,7 @@ import os
 import math
 
 from ..common.mechanics import MECHANICS
+from . import schedule
 
 if TYPE_CHECKING:
     from ..engine.simulation_engine import SimulationContext
@@ -71,6 +72,10 @@ class Person:
     # Сколько свободного времени бывает за день: по нему человек решает, есть ли время листать ленту
     day_time: Optional[float] = None
 
+    # Режим сна и работы; без него человек всегда бодр и свободен
+    routine: Optional[schedule.Routine] = None
+    worked: float = 0.0  # минут с начала смены
+
     # Что у человека на душе (config/mechanics.yaml)
     feed_mood: float = 0.0  # -1 начитался тревожного, 1 вдохновляющего
     inspiration: float = 0.0  # 0..1, тяга к саморазвитию
@@ -115,6 +120,13 @@ class Person:
     def person_id(self) -> UUID:  # noqa: D401
         return self.id
     
+    def doing(self, t: float, short_day: bool = False) -> str:
+        """Чем занят: sleep, work, lunch или free (см. schedule)."""
+        return schedule.activity(self.routine, t, short_day)
+
+    def awake(self, t: float) -> bool:
+        return self.doing(t) != schedule.SLEEP
+
     def decide_action(self, context: "SimulationContext") -> Optional[str]:
         """
         Принимает решение о следующем действии агента.
@@ -294,12 +306,8 @@ class Person:
         if self.actions_today >= 20:
             return False
             
-        # Проверка времени суток согласно ТЗ v1.9 (ночной режим 00:00-08:00)
-        if current_time is not None:
-            from capsim.common.time_utils import is_work_hours
-            if not is_work_hours(current_time):  # 00:00 - 08:00 по часам мира
-                import random
-                return random.random() < 0.2 # 20% активности ночью
+        if current_time is not None and not self.awake(current_time):
+            return False
         
         # Базовые проверки для любого действия
         if action_type == "any":
@@ -354,19 +362,13 @@ class Person:
                     
                 setattr(self, attribute, new_value)
     
-    def minutes_to_next_action(self, minutes_left: float) -> float:
-        """
-        Сколько подождать до следующего дела, чтобы свободного времени хватило до ночи.
-
-        Args:
-            minutes_left: Минут до конца активного дня
-        """
+    def next_action_time(self, t: float, short_day: bool = False) -> float:
+        """Когда заняться следующим делом, чтобы свободного времени хватило до отбоя."""
         from capsim.common.settings import action_config
 
         pace = action_config.day_pace
-        spare = max(0.0, self.time_budget - pace["time_reserve"])
-        actions_left = max(1.0, spare / pace["average_action_time"])
-        return max(pace["min_interval"], minutes_left / actions_left * random.uniform(0.5, 1.5))
+        actions_left = max(0.0, self.time_budget - pace["time_reserve"]) / pace["average_action_time"]
+        return schedule.next_action(self.profession, self.routine, t, actions_left, pace["min_interval"], short_day)
 
     def can_post(self, current_time: float) -> bool:
         """Проверяет возможность публикации поста (cooldown + ресурсы) согласно ТЗ v1.9."""
@@ -620,7 +622,7 @@ class Person:
             interests=base_interests
         ) 
 
-    def decide_action_v18(self, trend, current_time: float):
+    def decide_action_v18(self, trend, current_time: float, short_day: bool = False):
         """
         v1.8 алгоритм принятия решений с новыми действиями.
         
@@ -643,6 +645,9 @@ class Person:
             action_config = FallbackConfig()
         
         actions = []
+        doing = self.doing(current_time, short_day)
+        if doing == schedule.SLEEP:
+            return None
         
         # POST logic - согласно ТЗ v1.8
         if self.can_post(current_time):
@@ -664,7 +669,9 @@ class Person:
         thrift = min(1.0, self.financial_capability / self.baseline_finance) ** 2 if self.baseline_finance else 1.0
 
         # PURCHASE logic (L1/L2/L3) - согласно ТЗ v1.8
-        for level in ["L1", "L2", "L3"]:
+        # На смене остаётся только лента, в обед можно и в магазин
+        shopping = self.routine is None or (doing != schedule.WORK and schedule.shops_open(current_time))
+        for level in ["L1", "L2", "L3"] if shopping else []:
             if self.can_purchase(current_time, level):
                 # Умеренно увеличиваем вес дешевых покупок (L1), оставляем низкий для дорогих (L2, L3)
                 if level == "L1":
@@ -676,12 +683,14 @@ class Person:
                 
                 score = base_score * getattr(action_config, 'shop_weights', {}).get(self.profession, 1.0) * thrift
                 score *= 1 + MECHANICS["ADVERTISING"]["weight"] * self.desire
+                if self.routine:
+                    score *= MECHANICS["SHOPS"]["eagerness"]
                 if trend and hasattr(trend, 'topic') and trend.topic.upper() == "ECONOMIC":
                     score *= 1.2  # Согласно ТЗ
                 actions.append((f"Purchase_{level}", score))
         
         # SELF_DEV logic - согласно ТЗ v1.8
-        if self.can_self_dev(current_time):
+        if doing == schedule.FREE and self.can_self_dev(current_time):
             # Увеличиваем базовый вес саморазвития и делаем его менее зависимым от энергии
             base_score = 0.4  # Увеличиваем базовый вес саморазвития
             energy_factor = max(0.3, 1 - self.energy_level / 5)  # Минимум 0.3 даже при высокой энергии

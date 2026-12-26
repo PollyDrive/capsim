@@ -9,7 +9,7 @@ from capsim.domain.trend import Trend
 from capsim.domain.events import (
     PublishPostAction,
     EnergyRecoveryEvent,
-    DailyResetEvent,
+    WakeUpEvent,
     EventPriority,
 )
 from uuid import uuid4
@@ -21,7 +21,7 @@ __all__ = [
     "Trend",
     "PublishPostAction",
     "EnergyRecoveryEvent",
-    "DailyResetEvent",
+    "WakeUpEvent",
     "EventPriority",
 ]
 

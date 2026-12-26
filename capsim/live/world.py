@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Set
 
 from ..common.topic_mapping import get_all_topic_codes
-from ..common.time_utils import convert_sim_time_to_human, get_simulation_day, is_work_hours
+from ..common.time_utils import convert_sim_time_to_human, get_simulation_day
 from ..db.memory_repository import InMemoryRepository
+from ..domain.schedule import SHORT_DAY, SLEEP, activity
 from ..domain.world_events import CATALOG, CityNewsEvent, ConditionEndEvent, LawEvent, WeatherEvent
 from ..engine.journal import Journal
 from ..engine.simulation_engine import SimulationEngine
@@ -22,7 +23,6 @@ logger = logging.getLogger(__name__)
 
 # Минут симуляции за одну реальную секунду
 SPEEDS = (0.25, 1.0, 5.0, 30.0)
-NIGHT_BOOST = 20.0
 MAX_SLEEP_SEC = 0.1
 CLOCK_PERIOD_SEC = 0.25
 SNAPSHOT_POSTS = 200
@@ -48,6 +48,7 @@ JOB_NAMES = {
 }
 
 ACTION_LABELS = {"PurchaseAction": "purchase", "SelfDevAction": "selfdev"}
+DAY_LABELS = {"WakeUpEvent": "wake", "PaydayEvent": "payday"}
 
 Message = Dict[str, Any]
 
@@ -72,6 +73,7 @@ class World:
         self.posts: Dict[str, Dict[str, Any]] = {}
         self.timelines: Dict[str, Deque[Dict[str, Any]]] = {}
         self.where: Dict[str, str] = {}
+        self.asleep: Set[str] = set()
         self._habits: Dict[str, Habits] = {}
         self._errands: Dict[str, Errand] = {}
         self.now = 0.0
@@ -191,13 +193,12 @@ class World:
                 await asyncio.sleep(0.05)
             if self._interrupted():
                 return passed
-            rate = self.speed if is_work_hours(self.now) else self.speed * NIGHT_BOOST
-            step = min(minutes, MAX_SLEEP_SEC * rate)
+            step = min(minutes, MAX_SLEEP_SEC * self.speed)
             minutes -= step
             passed += step
             self.now += step
             # Короткие ожидания копятся: сон в доли миллисекунды неточен
-            self._sleep_debt += step / rate
+            self._sleep_debt += step / self.speed
             if self._sleep_debt >= 0.01:
                 debt, self._sleep_debt = self._sleep_debt, 0.0
                 await asyncio.sleep(debt)
@@ -215,6 +216,8 @@ class World:
                 self.timelines[agent["id"]] = deque(maxlen=TIMELINE_LENGTH)
                 self._habits[agent["id"]] = habits(number, agent)
                 self.where[agent["id"]] = self._habits[agent["id"]].home
+                if self._doing(agent["id"]) == SLEEP:
+                    self.asleep.add(agent["id"])
             return
 
         self.now = record["t"]
@@ -227,6 +230,8 @@ class World:
             self._on_post(record)
         elif "readers" in record:
             self._on_read(record)
+        elif record["type"] in DAY_LABELS:
+            self._remember(record["agent_id"], record, DAY_LABELS[record["type"]])
         elif record["type"] in ACTION_LABELS and record["agent_id"] in record["changes"]:
             self._remember(record["agent_id"], record, ACTION_LABELS[record["type"]],
                            level=record.get("purchase_level"), item=record.get("item"), virtue=record.get("virtue"))
@@ -361,8 +366,12 @@ class World:
     def _send_to(self, agent_id: str, place: str) -> None:
         self._errands[agent_id] = Errand(place, self.now + ERRAND_MIN)
 
+    def _doing(self, agent_id: str) -> str:
+        short_day = any(c["code"] == SHORT_DAY for c in self.conditions())
+        return activity(self._habits[agent_id].routine, self.now, short_day)
+
     def _move(self) -> None:
-        """Рассылает только тех, кто сменил место."""
+        """Рассылает только тех, кто сменил место, уснул или проснулся."""
         codes = {c["code"] for c in self.conditions()}
         moved = {}
         for agent_id, agent in self.agents.items():
@@ -371,6 +380,10 @@ class World:
                 self.where[agent_id] = moved[agent_id] = place
         if moved:
             self._broadcast({"kind": "move", "to": moved})
+        asleep = {agent_id for agent_id, habit in self._habits.items() if activity(habit.routine, self.now) == SLEEP}
+        if asleep != self.asleep:
+            self.asleep = asleep
+            self._broadcast({"kind": "sleep", "asleep": sorted(asleep)})
 
     def _remember(self, agent_id: str, record: Dict[str, Any], what: str, **details: Any) -> None:
         self.timelines[agent_id].append({
@@ -434,7 +447,6 @@ class World:
             "t": round(self.now, 2),
             "day": get_simulation_day(self.now),
             "clock": convert_sim_time_to_human(self.now),
-            "night": not is_work_hours(self.now),
             "paused": not self._playing.is_set(),
             "speed": self.speed,
             "status": self.status,
@@ -452,6 +464,7 @@ class World:
             "settings": self.tuning.describe(),
             "places": PLACES,
             "where": self.where.copy(),
+            "asleep": sorted(self.asleep),
             "clock": self.clock(),
             "agents": [
                 {key: agent[key] for key in ("id", "name", "gender", "profession")}
@@ -472,7 +485,7 @@ class World:
                 "text": post["text"] if post else None,
                 "author_id": post["author_id"] if post else None,
             })
-        return {**agent, "timeline": timeline}
+        return {**agent, "doing": self._doing(agent_id), "timeline": timeline}
 
     def replies(self, post_id: str) -> List[Dict[str, Any]]:
         hidden = {post["id"] for post in self._waiting}

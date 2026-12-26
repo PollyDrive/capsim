@@ -7,6 +7,7 @@
 """
 
 import json
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
 
@@ -63,6 +64,7 @@ class Journal:
                     "profession": a.profession,
                     "interests": a.interests,
                     "circle": [str(friend) for friend in a.circle],
+                    "routine": asdict(a.routine) if a.routine else None,
                     "state": dict(zip(TRACKED_ATTRIBUTES, state[a.id])),
                 }
                 for a in agents
