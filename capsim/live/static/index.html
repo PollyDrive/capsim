@@ -448,7 +448,8 @@ function drawSetup() {
     for (const group of new Set(s.knobs.map(k => k.group))) parts.push(h('section', {}, h('h3', {textContent: group}), ...s.knobs.filter(k => k.group === group).map(k =>
       knob({id: 'k-' + k.path, label: k.label, hint: k.hint, value: k.value, max: k.top, step: k.top / 100, show: v => strength(v, k.usual), change: v => send({command: 'tune', value: {mechanics: {[k.path]: v}}})}))));
     parts.push(h('p', {id: 'writer', className: 'soft', textContent: clock.writer ?? '', style: 'margin-top:18px'}));
-    parts.push(h('div', {className: 'foot'}, h('button', {className: 'btn', textContent: 'Вернуть всё к исходному', onclick: () => { draft = null; send({command: 'untune'}); }})));
+    parts.push(h('div', {className: 'foot'}, h('button', {className: 'btn', textContent: 'Вернуть всё к исходному', onclick: () => { draft = null; send({command: 'untune'}); }}),
+      'locked' in document.body.dataset ? h('form', {method: 'post', action: '/logout'}, h('button', {className: 'btn', textContent: 'Выйти', style: 'width:100%'})) : null));
   } else {
     draft ??= {agents: s.agents, days: s.days, money: s.money, population: {...s.population}};
     const heads = v => { const all = Object.values(draft.population).reduce((a, b) => a + b, 0); return all ? Math.round(v / all * draft.agents) : 0; };
@@ -497,10 +498,15 @@ const handle = {
   sleep(m) { asleep = new Set(m.asleep); city.sleep(asleep); },
   reach(m) { const p = byId.get(m.id); if (p) { city.touch(p, m.who); p.read = m.read; p.touched = m.touched; cards.get(m.id)?.count(); } },
 };
+// Вход мог закончиться: тогда вместо страницы сервер отправляет к паролю
+async function reconnect() {
+  const answer = await fetch('/', {redirect: 'manual'}).catch(() => null);
+  if (answer?.type === 'opaqueredirect') location.reload(); else connect();
+}
 function connect() {
   socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   socket.onmessage = e => JSON.parse(e.data).forEach(m => handle[m.kind](m));
-  socket.onclose = () => { $('note').textContent = 'Связь с миром потеряна, подключаюсь снова'; setTimeout(connect, 1500); };
+  socket.onclose = () => { $('note').textContent = 'Связь с миром потеряна, подключаюсь снова'; setTimeout(reconnect, 1500); };
 }
 $('play').onclick = () => send({command: clock.paused ? 'play' : 'pause'});
 setInterval(() => { if (clock.t != null) drawTopics(); if (person && !clock.paused) drawPerson(); }, 1500);

@@ -2,14 +2,20 @@
 
 import argparse
 import logging
+import os
 from pathlib import Path
 
 import structlog
 import uvicorn
 
 from .app import create_app
+from .auth import HASH_VARIABLE
 from .storyteller import DEFAULT_MODEL, Storyteller
 from .world import World
+
+
+LOOPBACK = ("127.0.0.1", "::1", "localhost")
+MAX_MESSAGE_BYTES = 64 * 1024
 
 
 def main() -> None:
@@ -17,6 +23,10 @@ def main() -> None:
     parser.add_argument("--agents", type=int, help="сколько жителей (по умолчанию 50 или как в настройках)")
     parser.add_argument("--days", type=int, help="сколько дней (по умолчанию 7 или как в настройках)")
     parser.add_argument("--port", type=int, default=8010)
+    parser.add_argument("--host", default="127.0.0.1", help="какой адрес слушать; кроме этого компьютера только с паролем")
+    parser.add_argument("--behind-proxy", action="store_true",
+                        help="верить адресу посетителя от прокси; порт при этом не должен быть виден снаружи")
+    parser.add_argument("--keep-journals", type=int, help="сколько последних записей хранить (по умолчанию все)")
     parser.add_argument("--journal-dir", type=Path, default=Path("journals"))
     parser.add_argument("--claude", action="store_true", help="тексты постов пишет Claude (платные запросы к API)")
     parser.add_argument("--claude-model", default=DEFAULT_MODEL)
@@ -24,6 +34,10 @@ def main() -> None:
     parser.add_argument("--settings", type=Path, default=Path("journals/settings.json"),
                         help="куда сохранять настройки, изменённые на экране")
     args = parser.parse_args()
+
+    password_hash = os.getenv(HASH_VARIABLE)
+    if args.host not in LOOPBACK and not password_hash:
+        parser.error(f"для --host {args.host} нужен пароль: задайте {HASH_VARIABLE} (python -m capsim.live.auth)")
 
     # Движок пишет в лог каждое событие, для просмотра это лишнее
     logging.basicConfig(level=logging.WARNING)
@@ -36,12 +50,15 @@ def main() -> None:
         except ImportError:
             parser.error('для --claude нужен пакет: uv pip install --python venv/bin/python "anthropic>=1.5"')
 
-    world = World(journal_dir=args.journal_dir, storyteller=storyteller, settings_path=args.settings)
+    world = World(journal_dir=args.journal_dir, storyteller=storyteller, settings_path=args.settings,
+                  keep_journals=args.keep_journals)
     # Явно заданное в командной строке важнее сохранённого с экрана
     world.tuning.agents = args.agents or world.tuning.agents
     world.tuning.days = args.days or world.tuning.days
     print(f"Лента: http://localhost:{args.port}")
-    uvicorn.run(create_app(world), host="127.0.0.1", port=args.port, log_level="warning")
+    uvicorn.run(create_app(world, password_hash), host=args.host, port=args.port, log_level="warning",
+                server_header=False, ws_max_size=MAX_MESSAGE_BYTES, proxy_headers=args.behind_proxy,
+                forwarded_allow_ips="*" if args.behind_proxy else None)
 
 
 if __name__ == "__main__":

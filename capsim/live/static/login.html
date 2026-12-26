@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Вход в CAPSIM</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fbfbfa,#15181a);--ink:light-dark(#15181a,#eceeec);--soft:light-dark(#565e61,#a1a9aa);
+  --line:light-dark(#8a9294,#6b7477);--mark:light-dark(#9a5a00,#f2b45c);--down:light-dark(#b8263b,#ff8a95)}
+*{box-sizing:border-box}
+body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:24px;background:var(--bg);color:var(--ink);font:16px/1.5 "Avenir Next","Segoe UI",system-ui,sans-serif}
+form{width:min(320px,100%);display:grid;gap:8px}
+h1{margin:0 0 12px;font-size:24px;line-height:1.25}
+label{font-size:14px;color:var(--soft)}
+input,button{font:inherit;min-height:48px;border-radius:8px;padding:0 14px;width:100%}
+input{color:inherit;background:none;border:1px solid var(--line)}
+button{margin-top:8px;border:0;background:var(--ink);color:var(--bg);font-weight:600;cursor:pointer}
+button:hover{opacity:.86}
+:focus-visible{outline:2px solid var(--mark);outline-offset:2px}
+p{margin:0;min-height:24px;color:var(--down);font-size:15px}
+</style>
+</head>
+<body>
+<form method="post" action="/login">
+  <h1>CAPSIM</h1>
+  <label for="password">Пароль</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required autofocus aria-describedby="problem">
+  <p id="problem" role="alert">{{problem}}</p>
+  <button>Войти</button>
+</form>
+</body>
+</html>

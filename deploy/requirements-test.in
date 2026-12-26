@@ -1,0 +1,7 @@
+# Поверх requirements.txt, только для проверок
+faker
+httpx
+pytest
+pytest-asyncio
+aiosqlite
+typer

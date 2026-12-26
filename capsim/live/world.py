@@ -57,14 +57,17 @@ class World:
     """Один запуск симуляции, за которым можно наблюдать."""
 
     def __init__(self, agents: int = 50, days: int = 7, journal_dir: Optional[Path] = None,
-                 storyteller: Optional[Storyteller] = None, settings_path: Optional[Path] = None):
+                 storyteller: Optional[Storyteller] = None, settings_path: Optional[Path] = None,
+                 keep_journals: Optional[int] = None):
         self.tuning = Tuning(agents, days, settings_path)
         self.journal_dir = journal_dir
+        self.keep_journals = keep_journals  # None: старые записи не удаляются
         self.storyteller = storyteller
         self.speed = SPEEDS[1]
         self._playing = asyncio.Event()
         self._playing.set()
         self._viewers: Set[asyncio.Queue] = set()
+        self._restarting = asyncio.Lock()
         self._tasks: List[asyncio.Task] = []
         self._reset()
 
@@ -91,6 +94,7 @@ class World:
         self._reset()
         path = None
         if self.journal_dir:
+            self._drop_old_journals()
             path = self.journal_dir / f"{datetime.now():%Y-%m-%d_%H-%M-%S}.jsonl"
         self._journal = Journal(path=path, listener=self._on_record)
 
@@ -115,10 +119,21 @@ class World:
             self._journal.close()
 
     async def restart(self) -> None:
-        await self.stop()
-        self._playing.set()
-        await self.start()
-        self._broadcast(self.snapshot())
+        if self._restarting.locked():
+            return  # новый мир уже создаётся по просьбе другого зрителя
+        async with self._restarting:
+            await self.stop()
+            self._playing.set()
+            await self.start()
+            self._broadcast(self.snapshot())
+
+    def _drop_old_journals(self) -> None:
+        """Освобождает место на диске: остаются последние записи, считая ту, что сейчас начнётся."""
+        if self.keep_journals is None:
+            return
+        journals = sorted(self.journal_dir.glob("????-??-??_??-??-??.jsonl"), reverse=True)
+        for old in journals[max(0, self.keep_journals - 1):]:
+            old.unlink(missing_ok=True)
 
     async def _run(self, engine: SimulationEngine) -> None:
         try:

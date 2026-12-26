@@ -23,8 +23,22 @@ share/python-wheels/
 *.egg
 MANIFEST
 
+# Секреты и личные данные: не должны попасть в образ
+**/.env
+**/.env.*
+config/database.ini*
+.secrets.baseline
+*.pem
+*.key
+backups/
+journals/
+.claude/
+.cursor/
+.impeccable/
+jupyter_notebook_env/
+**/.ipynb_checkpoints/
+
 # Virtual environments
-.env
 .venv
 env/
 venv/
