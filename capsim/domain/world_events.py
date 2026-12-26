@@ -37,6 +37,8 @@ class Condition:
     only_positive: bool = False
     income: float = 1.0
     ad_ban: bool = False
+    tax: float = 0.0
+    fraud: float = 1.0
 
     def mood_for(self, topic: str) -> float:
         return self.mood.get(topic.upper(), 0.0) if isinstance(self.mood, dict) else self.mood
@@ -71,10 +73,15 @@ class CityNewsEvent(BaseEvent):
         engine.conditions[condition.slot] = condition
 
         effects = self.effects()
+        money = effects.get("financial_capability", 0.0)
+        if money > 0:
+            effects["financial_capability"] = min(money, engine.hall.treasury / max(1, len(engine.agents)))
         for agent in engine.agents if effects else []:
             for name, delta in effects.items():
                 old = getattr(agent, name)
                 agent.apply_effects({name: delta})
+                if name == "financial_capability":
+                    engine.hall.treasury -= getattr(agent, name) - old  # деньги приходят из казны и уходят в неё
                 engine.add_to_batch_update({
                     "type": "attribute_history",
                     "person_id": agent.id,
@@ -139,6 +146,8 @@ class _CatalogEvent(CityNewsEvent):
             only_positive=self.spec.get("only_positive", False),
             income=self.spec.get("income", 1.0),
             ad_ban=self.spec.get("ad_ban", False),
+            tax=self.spec.get("tax", 0.0),
+            fraud=self.spec.get("fraud", 1.0),
         )
 
     def effects(self) -> Dict[str, float]:
@@ -161,10 +170,17 @@ class LawEvent(_CatalogEvent):
 
     kind, section = "law", "LAWS"
 
-    def __init__(self, timestamp: float, law_type: str, impact_factor: float = 1.0):
+    def __init__(self, timestamp: float, law_type: str, impact_factor: float = 1.0, signed: str = ""):
         super().__init__(timestamp, law_type, impact_factor, EventPriority.LAW)
         self.law_type = law_type
         self.impact_factor = impact_factor
+        if signed:
+            self.text = f"{self.text} {signed}"
+
+    def process(self, engine: "SimulationEngine") -> None:
+        engine.hall.spend(self.spec.get("cost", 0.0) * len(engine.agents))
+        super().process(engine)
+        engine.hall.judge_law(self.code, engine)
 
 
 class ConditionEndEvent(BaseEvent):

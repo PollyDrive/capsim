@@ -103,6 +103,9 @@ class PublishPostAction(BaseEvent):
         self.agent_id = agent_id
         self.topic = topic
         self.trigger_trend_id = trigger_trend_id
+        self.speech: Optional[str] = None  # готовые слова, если их важно сохранить
+        self.purpose: Optional[str] = None
+        self.sentiment: Optional[str] = None  # заранее известный тон
         self.tone = tone  # повод, который сдвигает тон: 0.4 = +40 п.п. к вдохновляющему
         self.created_trend: Optional["Trend"] = None  # заполняется, если пост вышел
         
@@ -193,7 +196,7 @@ class PublishPostAction(BaseEvent):
         parent_trend_id = self.trigger_trend_id
         
         parent = engine.active_trends.get(str(parent_trend_id)) if parent_trend_id else None
-        sentiment = engine.choose_sentiment(self.topic, agent, parent, self.tone)
+        sentiment = self.sentiment or engine.choose_sentiment(self.topic, agent, parent, self.tone)
         if parent and parent.originator_id:
             agent.follow(parent.originator_id)  # на кого ответил, того и видишь чаще
         
@@ -206,6 +209,7 @@ class PublishPostAction(BaseEvent):
             parent_id=parent_trend_id,  # ИСПРАВЛЕНИЕ: Используем parent_trend_id
             sentiment=sentiment
         )
+        new_trend.speech, new_trend.purpose = self.speech, self.purpose
         
         new_trend.posted_at = self.timestamp
         # Добавить тренд в активные тренды
@@ -394,7 +398,7 @@ class WakeUpEvent(_PersonalEvent):
 
     def happen(self, agent: "Person", engine: "SimulationEngine") -> None:
         from ..common.economic_balance import economic_balance_manager
-        economic_balance_manager.start_day(agent)
+        economic_balance_manager.start_day(agent, engine.hall.spend(economic_balance_manager.benefit(agent)))
 
         slept_since = schedule.last_bed(agent.routine, self.timestamp)
         for trend in missed(agent, engine.active_trends.values(), slept_since):
@@ -415,7 +419,15 @@ class PaydayEvent(_PersonalEvent):
         whole = schedule.paid_minutes(agent.routine, engine.short_day())
         share = agent.worked / whole if whole else 0.0
         agent.worked = 0.0
-        economic_balance_manager.pay_shift(agent, share, engine.income_factor() * MECHANICS["WORK"]["pay"])
+        gross = economic_balance_manager.wage(agent, share) * MECHANICS["WORK"]["pay"]
+        if not gross:
+            return
+        # Надбавку по закону платит казна, сколько сможет, а налог возвращается в неё
+        factor = engine.income_factor()
+        bonus = engine.hall.spend(gross * (factor - 1)) if factor > 1 else gross * (factor - 1)
+        tax = (gross + bonus) * engine.hall.tax_rate(engine)
+        agent.apply_effects({"financial_capability": gross + bonus - tax})
+        engine.hall.treasury += tax
 
 
 class PurchaseAction(BaseEvent):
@@ -851,13 +863,13 @@ class TrendInfluenceEvent(BaseEvent):
             "energy_level": energy_delta,
         }
 
-    def _try_to_deceive(self, reader: "Person", changes: dict[str, float]) -> None:
+    def _try_to_deceive(self, reader: "Person", changes: dict[str, float], luck: float = 1.0) -> None:
         """Доверчивый читатель может отдать мошеннику часть денег и потерять доверие к ленте."""
         spec = MECHANICS["FRAUD"]
         if reader.profession in spec["professions"] or reader.trend_receptivity < spec["gullible_from"]:
             return
         loss = float(reader.financial_capability) * spec["share"]
-        if loss <= 0 or random.random() >= spec["chance"]:
+        if loss <= 0 or random.random() >= spec["chance"] * luck:
             return
         self.victims[reader.id] = loss
         changes["financial_capability"] = -loss
@@ -979,9 +991,12 @@ class TrendInfluenceEvent(BaseEvent):
                 attribute_changes = self._calculate_reader_effects(trend.sentiment, aligned, agent)
                 attribute_changes["time_budget"] = -MECHANICS["FEED"]["read_cost"]
                 agent.absorb_post(trend.topic, trend.sentiment, aligned, is_ad)
+                engine.hall.heard(agent, trend)
                 if is_fraud:
-                    self._try_to_deceive(agent, attribute_changes)
+                    self._try_to_deceive(agent, attribute_changes, engine.fraud_factor())
                     if agent.id in self.victims:
+                        agent.cheated = 1.0
+                        engine.hall.victims_today += 1
                         agent.unfollow(author.id)
 
                 logger.debug(json.dumps({

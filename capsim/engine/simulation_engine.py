@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from ..domain import schedule
 from ..domain.feed import form_circles
 from ..domain.person import Person
+from ..domain.politics import CityHall
 from ..common.mechanics import MECHANICS, headcount
 from ..domain.trend import Trend
 from ..domain.events import (
@@ -84,6 +85,9 @@ class SimulationEngine:
 
         # Погода, законы и новости, которые сейчас действуют на мир
         self.conditions: Dict[str, "Condition"] = {}
+        # Казна, мэр и выборы
+        self.hall = CityHall()
+        self._hall_told: Optional[Dict[str, Any]] = None
         # События, пришедшие извне: сработают немедленно
         self.interventions: List[BaseEvent] = []
 
@@ -443,7 +447,7 @@ class SimulationEngine:
         self._schedule_system_events()
 
         if self.journal:
-            self.journal.start(self.simulation_id, self.end_time, self.agents)
+            self.journal.start(self.simulation_id, self.end_time, self.agents, self._hall_news())
         
         logger.info(json.dumps({
             "event": "simulation_initialized",
@@ -476,6 +480,7 @@ class SimulationEngine:
         for event in first_events:
             if event.timestamp < self.end_time:
                 self.add_event(event, event.priority, event.timestamp)
+        self.hall.open(self)
 
     async def run_simulation(self) -> None:
         """
@@ -710,6 +715,22 @@ class SimulationEngine:
         """Действует ли закон о коротком рабочем дне."""
         return any(c.code == schedule.SHORT_DAY for c in self.active_conditions())
 
+    def fraud_factor(self) -> float:
+        """Во сколько раз законы помогают или мешают мошенникам."""
+        return math.prod(c.fraud for c in self.active_conditions())
+
+    def _hall_news(self) -> Optional[Dict[str, Any]]:
+        """Состояние мэрии, если оно изменилось с прошлой записи журнала."""
+        coins = round(self.hall.treasury, 1)
+        if not self.hall.changed and self._hall_told and self._hall_told["treasury"] == coins:
+            return None
+        self.hall.changed = False
+        now = self.hall.describe(self)
+        if now == self._hall_told:
+            return None
+        self._hall_told = now
+        return now
+
     def advertising_banned(self) -> bool:
         return any(c.ad_ban for c in self.active_conditions())
 
@@ -751,7 +772,7 @@ class SimulationEngine:
             if self.journal:
                 before = self.journal.snapshot(self.agents)
                 event.process(self)
-                self.journal.event(event, before, self.agents)
+                self.journal.event(event, before, self.agents, self._hall_news())
             else:
                 event.process(self)
             

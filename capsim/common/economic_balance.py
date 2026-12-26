@@ -235,10 +235,19 @@ class EconomicBalanceManager:
         
         return total_cost
     
-    def start_day(self, person: "Person") -> None:
-        """Новый день после сна: свежее время, обязательные расходы и пособие, счётчики с нуля."""
+    def benefit(self, person: "Person") -> float:
+        """Пособие, которое человеку положено утром."""
+        return self.config.daily_benefit.get(person.profession, 0.0)
+
+    def start_day(self, person: "Person", benefit: Optional[float] = None) -> None:
+        """
+        Новый день после сна: свежее время, обязательные расходы и пособие, счётчики с нуля.
+
+        Args:
+            benefit: Сколько пособия выплатили на самом деле; None, если всё положенное
+        """
         person.time_budget = person.day_time = self.config.max_time_budget.get(person.profession, 3.0)
-        money = (person.financial_capability or 0.0) + self.config.daily_benefit.get(person.profession, 0.0)
+        money = (person.financial_capability or 0.0) + (self.benefit(person) if benefit is None else benefit)
         person.financial_capability = min(5.0, max(0.0, money - self.calculate_daily_expenses(person)))
 
         # Слава и позор забываются: статус возвращается к привычному
@@ -249,6 +258,10 @@ class EconomicBalanceManager:
         person.actions_today = 0
         person.last_purchase_ts = {}
         self._daily_status_changes.pop(str(person.id), None)
+
+    def wage(self, person: "Person", share: float) -> float:
+        """Сколько человек заработал за отработанную долю смены, до налогов и надбавок."""
+        return self.calculate_daily_income(person) * max(0.0, min(1.0, share))
 
     def pay_shift(self, person: "Person", share: float, income_factor: float = 1.0) -> float:
         """
@@ -262,7 +275,7 @@ class EconomicBalanceManager:
             Сколько денег прибавилось
         """
         before = person.financial_capability or 0.0
-        earned = self.calculate_daily_income(person) * max(0.0, min(1.0, share)) * income_factor
+        earned = self.wage(person, share) * income_factor
         person.financial_capability = min(5.0, before + earned)
         return person.financial_capability - before
 

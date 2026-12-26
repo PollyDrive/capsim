@@ -35,7 +35,7 @@ h1{font-size:15px;font-weight:700;margin-inline-end:10px}
 #speeds{display:flex;align-items:center}#speeds .btn{padding:0 11px}#speeds span{padding-inline-end:6px}
 
 #flow{overflow-y:auto;overscroll-behavior:contain;border-right:1px solid var(--line);padding:0 16px 40px;position:relative}
-#fresh{position:sticky;top:10px;z-index:3;display:flex;margin:10px auto -54px;box-shadow:0 6px 20px #0005}
+#fresh{position:sticky;top:74px;z-index:3;display:flex;margin:10px auto -54px;box-shadow:0 6px 20px #0005}
 .post{display:grid;grid-template-columns:36px minmax(0,1fr);gap:4px 12px;padding:16px 0;border-bottom:1px solid var(--line)}
 @media(prefers-reduced-motion:no-preference){.post.in{animation:in .4s cubic-bezier(.16,1,.3,1)}@keyframes in{from{opacity:0;transform:translateY(-10px)}}}
 .face{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;flex:none;color:#fff;font-size:13px;font-weight:700}
@@ -49,6 +49,10 @@ h1{font-size:15px;font-weight:700;margin-inline-end:10px}
 .Positive{color:var(--up)}.Negative{color:var(--down)}
 .city .face{border-radius:8px;background:var(--ink);color:var(--bg)}.city .text{font-weight:600}
 .thread{grid-column:2}.thread .post{border:0;border-top:1px solid var(--line);padding:12px 0}
+#power{position:sticky;top:0;z-index:4;display:block;width:calc(100% + 32px);margin:0 -16px;padding:10px 16px;background:var(--bg);border-bottom:1px solid var(--line);line-height:1.35}
+#power:hover{background:var(--fill)}#power b,#power span{display:block}#power span{font-size:14px;color:var(--soft)}
+#hall section{margin-top:20px}#hall h3{margin-bottom:8px}#hall .state button{font-weight:600}#hall .state button:hover{text-decoration:underline;text-underline-offset:3px}
+#hall .soft{line-height:1.4}#hall ul{list-style:none;margin:0;padding:0;font-size:14px}#hall li{padding:8px 0;border-top:1px solid var(--line)}#hall time{color:var(--soft)}
 .empty{padding:40px 0;color:var(--soft)}
 
 #stage{container-type:inline-size;position:relative;overflow:hidden;background:#10161c;display:flex;flex-direction:column}
@@ -110,6 +114,7 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
   body{grid-template:auto 52dvh minmax(0,1fr)/minmax(0,1fr)}
   header{padding:6px 12px;gap:4px 10px}h1,#speeds span{display:none}#clock{font-size:21px}#when{flex:1 0 190px}#note{font-size:13px;line-height:1.25}
   #play{min-width:0;order:5;padding:0 12px}#play span{display:none}#speeds{order:6;flex:1 0 220px;justify-content:space-between}header .word{display:none}header .btn{padding:0 10px}
+  #power{position:static}#fresh{top:10px}
   #stage{grid-row:2}#flow{grid-row:3;border:0;border-top:1px solid var(--line)}
   #god{margin:8px 8px 0;max-width:calc(100% - 16px)}#god .btn{padding:0 10px}#god .row{gap:0}#god .weather .btn[aria-pressed=true] span,#lawsOpen svg,#newsOpen svg{display:none}
   #now{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}#now button{flex:none}#where.idle{visibility:hidden}
@@ -131,6 +136,7 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
   <button id="toMechanics" class="btn" aria-label="Настройки"></button>
 </header>
 <section id="flow" aria-label="Лента" tabindex="-1">
+  <button id="power" aria-controls="hall" hidden></button>
   <button id="fresh" class="btn main" hidden></button>
   <div id="feed"></div>
   <p class="empty" id="empty">Здесь появятся посты, как только люди начнут писать.</p>
@@ -155,7 +161,7 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
       <button class="btn main">Опубликовать</button>
     </form>
   </div>
-  <aside id="side" class="plate" hidden><div id="who" hidden></div><div id="setup" hidden></div></aside>
+  <aside id="side" class="plate" hidden><div id="who" hidden></div><div id="setup" hidden></div><div id="hall" hidden></div></aside>
   <div id="foot">
     <div class="under"><p id="where" class="plate"></p>
       <div id="eye" class="plate" role="group" aria-label="Камера"></div></div>
@@ -208,7 +214,8 @@ const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.creat
 const send = message => socket?.readyState === 1 && socket.send(JSON.stringify(message));
 const plural = (n, one, few, many) => { const a = n % 10, b = n % 100; return a === 1 && b !== 11 ? one : a > 1 && a < 5 && (b < 12 || b > 14) ? few : many; };
 const nameOf = id => id ? agents.get(id)?.name ?? 'Кто-то' : 'Город';
-const CITY = {weather:'Погода',law:'Закон',news:'Новость'};
+const CITY = {weather:'Погода',law:'Закон',news:'Новость',politics:'Политика'};
+const SPEECH = {campaign:'речь кандидата',critic:'критика мэра',petition:'петиция'};
 
 function face(agent) {
   if (!agent) { const e = h('div', {className: 'face', textContent: 'Г'}); e.setAttribute('aria-hidden', 'true'); return e; }
@@ -226,7 +233,7 @@ function card(post, nested) {
   const body = h('div', {},
     h('div', {className: 'by'},
       agent ? h('button', {textContent: agent.name, onclick: () => openPerson(agent.id)}) : h('b', {textContent: 'Город'}),
-      h('span', {textContent: agent ? JOBS[agent.profession][0] : CITY[post.city]}),
+      h('span', {textContent: agent ? JOBS[agent.profession][0] + (post.purpose ? `, ${SPEECH[post.purpose]}` : '') : CITY[post.city]}),
       h('time', {textContent: post.clock})),
     post.parent && !nested ? h('div', {className: 'quote', textContent: `↳ ${nameOf(post.parent.author_id)}: ${post.parent.text}`}) : null,
     h('p', {className: 'text', textContent: post.text}),
@@ -375,7 +382,46 @@ async function openPerson(id) {
   await drawPerson();
   $('close')?.focus({preventScroll: true});
 }
-function side(id) { $('who').hidden = id !== 'who'; $('setup').hidden = id !== 'setup'; $('side').hidden = !id; }
+function side(id) { $('who').hidden = id !== 'who'; $('setup').hidden = id !== 'setup'; $('hall').hidden = id !== 'hall'; $('side').hidden = !id; }
+// --- власть ---
+let hall = null, camps = {};
+const percent = v => `${Math.round(v * 100)}%`;
+const when = t => { const day = Math.floor((t + 480) / 1440); return `${day === Math.floor((clock.t + 480) / 1440) ? 'сегодня' : `в день ${day + 1}`} в ${hhmm(t + 480)}`; };
+const share = (label, value, text = percent(value), kind = 's') => {
+  const fill = h('i', {className: kind}); fill.style.width = percent(Math.min(1, value));
+  return h('div', {className: 'state'}, label, h('b', {textContent: text}), h('span', {className: 'bar'}, fill)); };
+const who = id => h('button', {textContent: nameOf(id), onclick: () => openPerson(id)});
+function drawPower() {
+  $('power').hidden = !hall;
+  if (!hall) return;
+  const {mayor, campaign} = hall, money = `Казна ${comma(hall.treasury)}`;
+  const leader = campaign && [...campaign.candidates].sort((a, b) => b.poll - a.poll)[0];
+  const [title, text] = campaign ? [`Выборы мэра ${when(campaign.vote_at)}`, `Впереди ${nameOf(leader.id)}, ${percent(leader.poll)}. ${money}`]
+    : mayor ? [`Мэр ${nameOf(mayor.id)}`, `Лагерь «${camps[mayor.camp]}», доверяют ${percent(mayor.approval)}. ${money}`]
+    : ['Мэра пока нет', `${hall.next_election ? `Выборы ${when(hall.next_election)}. ` : ''}${money}`];
+  $('power').replaceChildren(h('b', {textContent: title}), h('span', {textContent: text}));
+  drawHall();
+}
+function drawHall() {
+  const box = $('hall');
+  if (box.hidden || !hall) return;
+  const {mayor, campaign, petition} = hall, scroll = box.scrollTop, focused = document.activeElement?.id === 'close';
+  const block = (title, ...kids) => h('section', {}, h('h3', {textContent: title}), ...kids), soft = textContent => h('p', {className: 'soft', textContent});
+  const news = posts.filter(p => p.city === 'politics' || p.city === 'law').slice(-12).reverse();
+  box.replaceChildren(...[
+    h('div', {className: 'top'}, h('div', {}, h('h2', {textContent: 'Власть'})), shut(() => side(null))),
+    mayor ? h('div', {}, share(who(mayor.id), mayor.approval, `доверяют ${percent(mayor.approval)}`), soft(`Мэр, лагерь «${camps[mayor.camp]}»`)) : soft('Мэра пока нет.'),
+    !campaign && hall.opposition ? soft(`Главный соперник: ${nameOf(hall.opposition)}`) : null,
+    !campaign && hall.next_election ? soft(`Выборы начнутся ${when(hall.next_election)}`) : null,
+    campaign ? block(`Голосование ${when(campaign.vote_at)}`, ...campaign.candidates.map(c => share(h('span', {}, who(c.id), `, «${camps[c.camp]}»`), c.poll)), soft('Так проголосовали бы прямо сейчас.')) : null,
+    petition ? block('Петиция', share(h('span', {textContent: petition.title}), petition.signed / petition.need, `${petition.signed} из ${petition.need}`), soft(`Собирает ${nameOf(petition.author)}. Если подписей хватит, город проголосует ${when(petition.vote_at)}.`)) : null,
+    block('Казна', soft(`${comma(hall.treasury)}, по ${comma(hall.per_head)} на жителя. Налог с зарплаты ${percent(hall.tax)}.`)),
+    block('Чего хотят жители', ...Object.entries(hall.camps).map(([code, v]) => share(h('span', {textContent: camps[code]}), v))),
+    news.length ? block('Хроника', h('ul', {}, ...news.map(p => h('li', {}, h('time', {textContent: `День ${p.day + 1}, ${p.clock} `}), p.text)))) : null].filter(Boolean));
+  box.scrollTop = scroll;
+  if (focused) $('close').focus({preventScroll: true});
+}
+$('power').onclick = () => { if (!$('hall').hidden) return side(null); closePerson(); drop(null); side('hall'); drawHall(); $('close').focus({preventScroll: true}); };
 function closePerson() { person = null; city.select(null); if (!$('who').hidden) side(null); }
 const LIFE = {
   wake: () => 'Просыпается: начался новый день', payday: () => 'День отработан, пришли деньги',
@@ -404,6 +450,7 @@ async function drawPerson() {
       h('div', {}, h('h2', {textContent: p.name}), h('small', {className: 'soft', textContent: `${JOBS[p.profession][0]}, ${places[where[p.id]]}, ${p.posts} ${plural(p.posts, 'пост', 'поста', 'постов')}`})),
       shut(closePerson)),
     h('p', {className: 'soft routine', textContent: routine(p)}),
+    p.politics ? h('p', {className: 'soft routine', textContent: `Взгляды: «${camps[p.politics.camp]}»${hall?.mayor?.id === p.id ? '. Мэр города' : hall?.mayor ? `. Мэру ${p.politics.trust >= 0 ? 'доверяет' : 'не доверяет'}` : ''}`}) : '',
     ...Object.entries(STATE).map(([k, label]) => {
       const fill = h('i', {className: 's'}); fill.style.width = p.state[k] / 5 * 100 + '%';
       return h('div', {className: 'state'}, h('span', {textContent: label}), h('b', {textContent: p.state[k].toFixed(1).replace('.', ',')}), h('span', {className: 'bar'}, fill));
@@ -419,7 +466,7 @@ async function drawPerson() {
 addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
   const opened = ['laws', 'news'].find(k => !$(k).hidden);
-  if (opened) { drop(null); $(opened + 'Open').focus(); } else if (!$('setup').hidden) side(null); else closePerson();
+  if (opened) { drop(null); $(opened + 'Open').focus(); } else if (!$('setup').hidden || !$('hall').hidden) side(null); else closePerson();
 });
 
 // --- настройки ---
@@ -489,11 +536,13 @@ const handle = {
     $('weather').replaceChildren(...Object.entries(m.weather).map(([code, title]) => { const b = h('button', {className: 'btn', onclick: () => leverage('weather', code)}, icon(code), h('span', {textContent: title})); b.dataset.code = code; b.setAttribute('aria-label', title); return b; }));
     $('laws').replaceChildren(...Object.entries(m.laws).map(([code, title]) => { const b = h('button', {className: 'btn', onclick: () => leverage('law', code)}, h('span', {textContent: title}), h('small')); b.dataset.code = code; return b; }));
     drawnConditions = ''; settings = m.settings; drawSetup();
-    redraw(); drawTopics(); drawClock();
+    hall = m.hall; camps = m.camps;
+    redraw(); drawTopics(); drawClock(); drawPower();
   },
   clock(m) { clock = m; drawClock(); },
   settings(m) { settings = m.settings; if (tab === 'mechanics' && !$('setup').matches(':has(input:active)')) { const id = document.activeElement?.id; drawSetup(); if (id && !$('setup').hidden) $(id)?.focus({preventScroll: true}); } },
-  post(m) { addPost(m.post); },
+  post(m) { addPost(m.post); if (m.post.city) drawHall(); },
+  hall(m) { hall = m.hall; drawPower(); },
   move(m) { Object.assign(where, m.to); city.move(m.to); },
   sleep(m) { asleep = new Set(m.asleep); city.sleep(asleep); },
   reach(m) { const p = byId.get(m.id); if (p) { city.touch(p, m.who); p.read = m.read; p.touched = m.touched; cards.get(m.id)?.count(); } },

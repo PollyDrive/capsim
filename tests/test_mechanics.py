@@ -134,7 +134,7 @@ def test_advertising_wakes_desire_until_it_is_banned():
 def test_income_laws_change_the_pay():
     engine = world()
     LawEvent(0.0, "raise").process(engine)
-    assert engine.income_factor() == pytest.approx(1.4)
+    assert engine.income_factor() == pytest.approx(1.2)
 
     def earned(factor):
         worker = person("Worker", financial_capability=1.0)

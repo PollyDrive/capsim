@@ -10,6 +10,7 @@ from typing import Any, Deque, Dict, List, Optional, Set
 from ..common.topic_mapping import get_all_topic_codes
 from ..common.time_utils import convert_sim_time_to_human, get_simulation_day
 from ..db.memory_repository import InMemoryRepository
+from ..domain.politics import CAMPS, main_camp
 from ..domain.schedule import SHORT_DAY, SLEEP, activity
 from ..domain.world_events import CATALOG, CityNewsEvent, ConditionEndEvent, LawEvent, WeatherEvent
 from ..engine.journal import Journal
@@ -79,6 +80,7 @@ class World:
         self.asleep: Set[str] = set()
         self._habits: Dict[str, Habits] = {}
         self._errands: Dict[str, Errand] = {}
+        self.hall: Optional[Dict[str, Any]] = None  # казна, мэр, выборы
         self.now = 0.0
         self.status = "running"
         self._sleep_debt = 0.0
@@ -225,6 +227,9 @@ class World:
     # --- журнал -> состояние --------------------------------------------
 
     def _on_record(self, record: Dict[str, Any]) -> None:
+        if record.get("hall"):
+            self.hall = record["hall"]
+            self._broadcast({"kind": "hall", "hall": self.hall})
         if record["type"] == "start":
             for number, agent in enumerate(record["agents"]):
                 self.agents[agent["id"]] = {**agent, "posts": 0}
@@ -276,8 +281,9 @@ class World:
             "city": city["kind"] if city else None,
             "topic": raw["topic"],
             "sentiment": raw["sentiment"],
-            "text": city["text"] if city else write_post(
+            "text": city["text"] if city else raw.get("text") or write_post(
                 raw["id"], raw["topic"], raw["sentiment"], author["profession"], reply_to),
+            "purpose": raw.get("purpose"),
             "by_claude": False,
             "parent": {
                 "id": parent["id"],
@@ -319,7 +325,7 @@ class World:
                     break
                 batch.append(post)
 
-            asked = [p for p in batch if not p["city"]]
+            asked = [p for p in batch if not p["city"] and not p["purpose"]]
             texts = await self.storyteller.write(self._scene(), [self._brief(p) for p in asked])
             for post, text in zip(asked, texts):
                 if text:
@@ -475,6 +481,8 @@ class World:
             "kind": "snapshot",
             "weather": {code: spec["title"] for code, spec in CATALOG["WEATHER"].items()},
             "laws": {code: spec["title"] for code, spec in CATALOG["LAWS"].items()},
+            "camps": {code: camp["title"] for code, camp in CAMPS.items()},
+            "hall": self.hall,
             "speeds": SPEEDS,
             "settings": self.tuning.describe(),
             "places": PLACES,
@@ -500,7 +508,9 @@ class World:
                 "text": post["text"] if post else None,
                 "author_id": post["author_id"] if post else None,
             })
-        return {**agent, "doing": self._doing(agent_id), "timeline": timeline}
+        person = next((p for p in self._engine.agents if str(p.id) == agent_id), None)
+        politics = {"camp": main_camp(person), "trust": round(person.trust, 2)} if person else None
+        return {**agent, "doing": self._doing(agent_id), "politics": politics, "timeline": timeline}
 
     def replies(self, post_id: str) -> List[Dict[str, Any]]:
         hidden = {post["id"] for post in self._waiting}

@@ -47,7 +47,8 @@ class Journal:
             for a in agents
         }
 
-    def start(self, simulation_id: Any, end_time: float, agents: List["Person"]) -> None:
+    def start(self, simulation_id: Any, end_time: float, agents: List["Person"],
+              hall: Optional[Record] = None) -> None:
         """Первая запись: исходное состояние, от которого отсчитываются изменения."""
         state = self.snapshot(agents)
         self._write({
@@ -55,6 +56,7 @@ class Journal:
             "t": 0.0,
             "simulation_id": str(simulation_id),
             "end_time": end_time,
+            "hall": hall,
             "agents": [
                 {
                     "id": str(a.id),
@@ -71,7 +73,8 @@ class Journal:
             ],
         })
 
-    def event(self, event: "BaseEvent", before: State, agents: List["Person"]) -> None:
+    def event(self, event: "BaseEvent", before: State, agents: List["Person"],
+              hall: Optional[Record] = None) -> None:
         """Записывает событие и разницу состояний, которую оно оставило."""
         after = self.snapshot(agents)
         changes = {}
@@ -104,6 +107,12 @@ class Journal:
                 "virality": round(post.base_virality_score, 3),
                 "parent_id": str(post.parent_trend_id) if post.parent_trend_id else None,
             }
+
+        if post and post.speech:
+            record["post"]["text"], record["post"]["purpose"] = post.speech, post.purpose
+
+        if hall is not None:
+            record["hall"] = hall
 
         condition = getattr(event, "condition", None)
         if condition:

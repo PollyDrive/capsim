@@ -142,6 +142,7 @@ async def test_publish_post_action(mock_db_repo):
     await engine.initialize(num_agents=5)
     
     agent = engine.agents[0]
+    agent.routine = None  # в 08:10 житель может ещё спать, а здесь нужен бодрствующий
     initial_energy = agent.energy_level
     initial_budget = agent.time_budget
     
