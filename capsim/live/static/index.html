@@ -65,6 +65,11 @@ h1{font-size:15px;font-weight:700;margin-inline-end:10px}
 #now{display:flex;flex-wrap:wrap;gap:4px;padding:4px}#now:empty{display:none}
 #now button{display:inline-flex;align-items:center;gap:8px;min-height:36px;padding:0 10px;border-radius:7px;background:var(--fill);font-size:14px}
 #now button:hover{background:var(--line)}#now svg{width:14px;height:14px}
+#now span{display:inline-flex;align-items:center;min-height:36px;padding:0 10px;border-radius:7px;background:var(--fill);font-size:14px}
+#godsOpen{display:block;width:100%;padding:7px 12px;border-radius:8px;font-size:14px;line-height:1.35;color:var(--soft);text-align:center}#godsOpen:hover{background:var(--fill)}#godsOpen b{color:var(--ink)}
+#notice{padding:8px 12px;border-radius:8px;background:var(--fill);font-size:14px;text-align:center}
+#gods form{display:grid;gap:8px;margin-bottom:20px}#gods ul{list-style:none;margin:0 0 12px;padding:0}#gods li{display:flex;align-items:center;justify-content:space-between;min-height:44px;border-top:1px solid var(--line)}
+input[type=text]{width:100%;min-height:44px;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--soft);border-radius:8px;padding:9px 11px;caret-color:var(--mark)}
 .drop{position:absolute;top:calc(100% + 6px);right:0;width:min(400px,calc(100vw - 24px));padding:8px;max-height:60vh;overflow:auto}
 #laws{display:grid}#laws .btn{justify-content:space-between;width:100%}#laws small{font-weight:500;font-size:13px}
 #news{padding:14px;display:grid;gap:12px}
@@ -150,6 +155,8 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
       <button id="newsOpen" class="btn" aria-expanded="false" aria-controls="news"></button>
     </div>
     <div id="now"></div>
+    <button id="godsOpen" aria-controls="gods"></button>
+    <p id="notice" role="status" hidden></p>
     <div id="laws" class="drop plate" hidden></div>
     <form id="news" class="drop plate" hidden>
       <div><label for="newsText">Что случилось в городе</label>
@@ -161,7 +168,7 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
       <button class="btn main">Опубликовать</button>
     </form>
   </div>
-  <aside id="side" class="plate" hidden><div id="who" hidden></div><div id="setup" hidden></div><div id="hall" hidden></div></aside>
+  <aside id="side" class="plate" hidden><div id="who" hidden></div><div id="setup" hidden></div><div id="hall" hidden></div><div id="gods" hidden></div></aside>
   <div id="foot">
     <div class="under"><p id="where" class="plate"></p>
       <div id="eye" class="plate" role="group" aria-label="Камера"></div></div>
@@ -227,20 +234,21 @@ function face(agent) {
 
 function card(post, nested) {
   const agent = agents.get(post.author_id);
+  const remove = post.god && post.city === 'news' && you.owner && !post.removed && !nested ? h('button', {textContent: 'Убрать новость', onclick: () => send({command: 'remove', value: post.id})}) : null;
   const thread = h('div', {className: 'thread', hidden: true});
   const replies = h('button', {onclick: () => toggleThread(post, thread)});
   const reach = h('span'), touched = h('span');
   const body = h('div', {},
     h('div', {className: 'by'},
       agent ? h('button', {textContent: agent.name, onclick: () => openPerson(agent.id)}) : h('b', {textContent: 'Город'}),
-      h('span', {textContent: agent ? JOBS[agent.profession][0] + (post.purpose ? `, ${SPEECH[post.purpose]}` : '') : CITY[post.city]}),
+      h('span', {textContent: agent ? JOBS[agent.profession][0] + (post.purpose ? `, ${SPEECH[post.purpose]}` : '') : CITY[post.city] + (post.god ? `, от бога: ${post.god.name}` : '')}),
       h('time', {textContent: post.clock})),
     post.parent && !nested ? h('div', {className: 'quote', textContent: `↳ ${nameOf(post.parent.author_id)}: ${post.parent.text}`}) : null,
     h('p', {className: 'text', textContent: post.text}),
     h('div', {className: 'facts'},
       h('span', {textContent: TOPICS[post.topic]}),
       h('span', {className: post.sentiment, textContent: TONE[post.sentiment]}),
-      reach, touched, replies));
+      reach, touched, replies, remove));
   const root = h('article', {className: agent ? 'post' : 'post city'}, face(agent), body, thread);
   root.count = () => {
     reach.textContent = post.read ? `прочитали ${post.read}` : 'ещё не читали';
@@ -327,6 +335,7 @@ function drawClock() {
     $('play').replaceChildren(icon(clock.paused ? 'play' : 'pause'), h('span', {textContent: clock.paused ? 'Продолжить' : 'Пауза'}));
     $('play').setAttribute('aria-label', clock.paused ? 'Продолжить' : 'Пауза');
   }
+  drawGodLine();
   $('play').disabled = clock.status !== 'running';
   $('note').textContent = clock.status === 'finished' ? 'История мира закончилась' : clock.status === 'failed' ? 'Мир остановился из-за ошибки'
     : clock.paused ? 'Время остановлено' : `Живут ${agents.size} ${plural(agents.size, 'человек', 'человека', 'человек')}${asleep.size ? `, спят ${asleep.size}` : ''}`;
@@ -338,24 +347,27 @@ function drawClock() {
 let drawnConditions = '';
 function drawConditions() {
   if ($('writer')) $('writer').textContent = clock.writer ?? '';
-  const list = (clock.conditions ?? []).filter(c => c.kind !== 'news'), key = JSON.stringify([list, clock.status, clock.day]);
+  const list = (clock.conditions ?? []).filter(c => c.kind !== 'news'), key = JSON.stringify([list, clock.status, clock.day, you]);
   if (key === drawnConditions) return;
   drawnConditions = key;
   const active = new Map(list.map(c => [c.code, c])), until = c => `${c.until_day > clock.day ? `до дня ${c.until_day + 1}, ` : 'до '}${c.until}`;
   for (const b of document.querySelectorAll('#god [data-code]')) {
     const c = active.get(b.dataset.code);
-    b.setAttribute('aria-pressed', !!c); b.title = c ? `Действует ${until(c)}. Нажмите, чтобы прекратить` : '';
+    b.setAttribute('aria-pressed', !!c); b.title = c && !mine(c) ? `Действует ${until(c)}. ${c.god?.name ?? 'Город'}` : c ? `Действует ${until(c)}. Нажмите, чтобы прекратить` : '';
     if (b.parentNode.id === 'laws') b.lastChild.textContent = c ? `${until(c)}, отменить` : '';
   }
-  for (const b of $('god').querySelectorAll('button')) b.disabled = clock.status !== 'running';
-  $('now').replaceChildren(...list.map(c => h('button', {title: 'Прекратить сейчас', onclick: () => send({command: 'end', value: c.slot})}, `${c.title} ${until(c)}`, icon('close'))));
-  $('now').querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-label', `Прекратить: ${list[i].title}`));
+  for (const b of $('laws').querySelectorAll('button')) b.disabled = clock.status !== 'running';
+  drawGodLine();
+  $('now').replaceChildren(...list.map(c => !mine(c) ? h('span', {textContent: `${c.title} ${until(c)}${c.god ? `, ${c.god.name}` : ''}`}) : h('button', {title: 'Прекратить сейчас', onclick: () => send({command: 'end', value: c.slot})}, `${c.title} ${until(c)}${c.god && c.god.id !== you.id ? `, ${c.god.name}` : ''}`, icon('close'))));
+  const own = list.filter(mine);
+  $('now').querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-label', `Прекратить: ${own[i].title}`));
 }
 // Действие бога: новость о нём окажется вверху ленты, поэтому лента возвращается к началу
 function act(message) { send(message); drop(null); flush(); flow.scrollTop = 0; }
 function leverage(command, value) {
+  if (!you.name) return openGods();
   const c = (clock.conditions ?? []).find(x => x.code === value);
-  if (c) send({command: 'end', value: c.slot}); else act({command, value});
+  if (c && mine(c)) send({command: 'end', value: c.slot}); else act({command, value});
 }
 function drop(id) {
   if (id) { closePerson(); side(null); }
@@ -364,7 +376,7 @@ function drop(id) {
 }
 for (const [k, name, text] of [['laws', 'law', 'Законы'], ['news', 'news', 'Новость']]) {
   $(k + 'Open').append(icon(name), h('span', {textContent: text}));
-  $(k + 'Open').onclick = () => drop($(k).hidden ? k : null);
+  $(k + 'Open').onclick = () => you.name ? drop($(k).hidden ? k : null) : openGods();
 }
 document.addEventListener('pointerdown', e => { if (!$('god').contains(e.target)) drop(null); });
 $('newsTopic').append(...Object.entries(TOPICS).map(([value, textContent]) => h('option', {value, textContent})));
@@ -382,7 +394,41 @@ async function openPerson(id) {
   await drawPerson();
   $('close')?.focus({preventScroll: true});
 }
-function side(id) { $('who').hidden = id !== 'who'; $('setup').hidden = id !== 'setup'; $('hall').hidden = id !== 'hall'; $('side').hidden = !id; }
+function side(id) { for (const k of ['who', 'setup', 'hall', 'gods']) $(k).hidden = k !== id; $('side').hidden = !id; }
+// --- боги ---
+let you = {}, present = {gods: [], watching: 0}, readyAt = 0, noticeTimer;
+const mine = c => you.owner || c.god?.id === you.id;
+const restLeft = () => Math.max(0, Math.ceil((readyAt - Date.now()) / 1000));
+function notice(text) { $('notice').textContent = text; $('notice').hidden = false; clearTimeout(noticeTimer); noticeTimer = setTimeout(() => { $('notice').hidden = true; }, 6000); }
+function drawGodLine() {
+  const rest = restLeft(), stopped = clock.status !== 'running';
+  const head = you.name ? [h('b', {textContent: you.name}), rest ? `, силы вернутся через ${Math.floor(rest / 60)}:${String(rest % 60).padStart(2, '0')}. ` : '. '] : [h('b', {textContent: 'Назовитесь, чтобы стать богом'}), '. '];
+  $('godsOpen').replaceChildren(...head, `Богов в игре: ${present.gods.length}${present.watching ? `, смотрят: ${present.watching}` : ''}`);
+  for (const b of [...$('weather').children, $('newsOpen'), $('news').querySelector('.main')]) b.disabled = stopped || (rest > 0 && b.getAttribute('aria-pressed') !== 'true');
+}
+let drawnForm = null;
+function drawGods() {
+  const box = $('gods');
+  if (box.hidden) return;
+  if (drawnForm !== JSON.stringify([you.id, you.named])) {
+    drawnForm = JSON.stringify([you.id, you.named]);
+    const input = h('input', {type: 'text', id: 'godName', maxLength: 24, required: true, autocomplete: 'nickname'}), label = h('label', {textContent: 'Как вас называть', htmlFor: 'godName'});
+    box.replaceChildren(
+      h('div', {className: 'top'}, h('div', {}, h('h2', {textContent: 'Боги'})), shut(() => side(null))),
+      you.named ? '' : h('form', {onsubmit: e => { e.preventDefault(); send({command: 'name', value: input.value}); }}, h('div', {}, label, input),
+        h('p', {className: 'soft', textContent: 'Имя увидят все. Оно ваше до конца этого мира.'}), h('button', {className: 'btn main', textContent: 'Стать богом'})),
+      h('ul', {id: 'godList'}), h('p', {id: 'godWatch', className: 'soft'}),
+      'locked' in document.body.dataset ? h('form', {method: 'post', action: '/logout', style: 'margin-top:20px'}, h('button', {className: 'btn', textContent: 'Выйти'})) : '');
+  }
+  $('godList').replaceChildren(...present.gods.map(g => {
+    const ban = you.owner && !g.owner ? h('button', {className: 'btn', textContent: 'Выгнать', onclick: () => { if (confirm(`Закрыть вход для «${g.name}»?`)) send({command: 'ban', value: g.id}); }}) : '';
+    return h('li', {}, h('span', {textContent: g.name + (g.owner && g.name !== 'Хозяин' ? ', хозяин мира' : '') + (g.id === you.id ? ' (вы)' : '')}), ban); }));
+  $('godWatch').textContent = present.watching ? `Просто смотрят: ${present.watching}` : '';
+}
+function openGods() { closePerson(); drop(null); side('gods'); drawnForm = null; drawGods(); ($('godName') ?? $('close')).focus({preventScroll: true}); }
+$('godsOpen').onclick = () => $('gods').hidden ? openGods() : side(null);
+setInterval(drawGodLine, 1000);
+
 // --- власть ---
 let hall = null, camps = {};
 const percent = v => `${Math.round(v * 100)}%`;
@@ -466,7 +512,7 @@ async function drawPerson() {
 addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
   const opened = ['laws', 'news'].find(k => !$(k).hidden);
-  if (opened) { drop(null); $(opened + 'Open').focus(); } else if (!$('setup').hidden || !$('hall').hidden) side(null); else closePerson();
+  if (opened) { drop(null); $(opened + 'Open').focus(); } else if (!$('setup').hidden || !$('hall').hidden || !$('gods').hidden) side(null); else closePerson();
 });
 
 // --- настройки ---
@@ -495,8 +541,7 @@ function drawSetup() {
     for (const group of new Set(s.knobs.map(k => k.group))) parts.push(h('section', {}, h('h3', {textContent: group}), ...s.knobs.filter(k => k.group === group).map(k =>
       knob({id: 'k-' + k.path, label: k.label, hint: k.hint, value: k.value, max: k.top, step: k.top / 100, show: v => strength(v, k.usual), change: v => send({command: 'tune', value: {mechanics: {[k.path]: v}}})}))));
     parts.push(h('p', {id: 'writer', className: 'soft', textContent: clock.writer ?? '', style: 'margin-top:18px'}));
-    parts.push(h('div', {className: 'foot'}, h('button', {className: 'btn', textContent: 'Вернуть всё к исходному', onclick: () => { draft = null; send({command: 'untune'}); }}),
-      'locked' in document.body.dataset ? h('form', {method: 'post', action: '/logout'}, h('button', {className: 'btn', textContent: 'Выйти', style: 'width:100%'})) : null));
+    parts.push(h('div', {className: 'foot'}, h('button', {className: 'btn', textContent: 'Вернуть всё к исходному', onclick: () => { draft = null; send({command: 'untune'}); }})));
   } else {
     draft ??= {agents: s.agents, days: s.days, money: s.money, population: {...s.population}};
     const heads = v => { const all = Object.values(draft.population).reduce((a, b) => a + b, 0); return all ? Math.round(v / all * draft.agents) : 0; };
@@ -526,6 +571,18 @@ if (!city.works) { $('eye').hidden = true; $('where').textContent = 'Город 
 
 const hourLasts = speed => { const s = 60 / speed; return s < 60 ? `${s} с` : `${s / 60} мин`; };
 const handle = {
+  you(m) {
+    const role = you.owner !== m.owner;
+    if (you.id === m.id && !you.named && m.named && !$('gods').hidden) side(null);
+    you = m; readyAt = Date.now() + m.wait * 1000;
+    for (const id of ['play', 'speeds', 'toWorld', 'toMechanics', 'lawsOpen']) $(id).hidden = !m.owner;
+    if (!m.owner && !$('setup').hidden) side(null);
+    if (role) redraw();
+    if (clock.t != null) drawConditions(); drawGodLine(); drawGods();
+  },
+  gods(m) { present = m; drawGodLine(); drawGods(); },
+  notice(m) { notice(m.text); },
+  removed(m) { for (const p of posts) { if (p.id === m.id) { p.text = m.text; p.removed = true; } if (p.parent?.id === m.id) p.parent.text = m.text; } redraw(); drawHall(); },
   snapshot(m) {
     agents = new Map(m.agents.map(a => [a.id, a]));
     posts = m.posts; byId = new Map(posts.map(p => [p.id, p])); clock = m.clock;

@@ -15,6 +15,7 @@ from ..domain.schedule import SHORT_DAY, SLEEP, activity
 from ..domain.world_events import CATALOG, CityNewsEvent, ConditionEndEvent, LawEvent, WeatherEvent
 from ..engine.journal import Journal
 from ..engine.simulation_engine import SimulationEngine
+from .gods import OWNER, Gods, Refusal, Visitor
 from .storyteller import MAX_BATCH, Storyteller
 from .town import ERRAND_MIN, PLACES, Errand, Habits, errand_place, habits, whereabouts
 from .tuning import Tuning
@@ -30,6 +31,7 @@ SNAPSHOT_POSTS = 200
 TIMELINE_LENGTH = 300
 VIEWER_QUEUE_SIZE = 5000
 MAX_NEWS_LENGTH = 280
+REMOVED_TEXT = "Хозяин мира убрал эту новость."
 
 # Claude не успевает за быстрым временем: что не влезло в очередь, говорит готовыми фразами
 MAX_WAITING_POSTS = 2 * MAX_BATCH
@@ -59,15 +61,16 @@ class World:
 
     def __init__(self, agents: int = 50, days: int = 7, journal_dir: Optional[Path] = None,
                  storyteller: Optional[Storyteller] = None, settings_path: Optional[Path] = None,
-                 keep_journals: Optional[int] = None):
+                 keep_journals: Optional[int] = None, gods_path: Optional[Path] = None):
         self.tuning = Tuning(agents, days, settings_path)
         self.journal_dir = journal_dir
         self.keep_journals = keep_journals  # None: старые записи не удаляются
         self.storyteller = storyteller
+        self.gods = Gods(gods_path)
         self.speed = SPEEDS[1]
         self._playing = asyncio.Event()
         self._playing.set()
-        self._viewers: Set[asyncio.Queue] = set()
+        self._viewers: Dict[asyncio.Queue, Visitor] = {}
         self._restarting = asyncio.Lock()
         self._tasks: List[asyncio.Task] = []
         self._reset()
@@ -80,6 +83,8 @@ class World:
         self.asleep: Set[str] = set()
         self._habits: Dict[str, Habits] = {}
         self._errands: Dict[str, Errand] = {}
+        self.authors: Dict[str, Dict[str, str]] = {}  # условие -> бог, который его вызвал
+        self._slots: Dict[str, str] = {}  # новость -> её условие
         self.hall: Optional[Dict[str, Any]] = None  # казна, мэр, выборы
         self.now = 0.0
         self.status = "running"
@@ -127,7 +132,9 @@ class World:
             await self.stop()
             self._playing.set()
             await self.start()
+            self.gods.new_world(v.id for v in self._viewers.values())
             self._broadcast(self.snapshot())
+            self._show_gods()
 
     def _drop_old_journals(self) -> None:
         """Освобождает место на диске: остаются последние записи, считая ту, что сейчас начнётся."""
@@ -172,22 +179,87 @@ class World:
         self.tuning.reset()
         self._broadcast({"kind": "settings", "settings": self.tuning.describe()})
 
-    def change_weather(self, code: Any) -> None:
-        self._intervene(WeatherEvent(self.now, code))
+    def change_weather(self, code: Any, visitor: Visitor = OWNER) -> None:
+        self._act(WeatherEvent(self.now, code), visitor)
 
-    def pass_law(self, code: Any) -> None:
-        self._intervene(LawEvent(self.now, code))
+    def pass_law(self, code: Any, visitor: Visitor = OWNER) -> None:
+        self._act(LawEvent(self.now, code), visitor)
 
-    def publish_news(self, text: Any, topic: Any, sentiment: Any) -> None:
+    def publish_news(self, text: Any, topic: Any, sentiment: Any, visitor: Visitor = OWNER) -> None:
         if topic not in get_all_topic_codes() or sentiment not in TONE_NAMES or not isinstance(text, str):
             raise ValueError("bad news")
         text = " ".join(text.split())[:MAX_NEWS_LENGTH]
         if text:
-            self._intervene(CityNewsEvent(self.now, text, topic, sentiment))
+            self._act(CityNewsEvent(self.now, text, topic, sentiment), visitor)
 
-    def end_condition(self, slot: Any) -> None:
+    def end_condition(self, slot: Any, visitor: Visitor = OWNER) -> None:
         if self._engine and slot in self._engine.conditions:
+            self._yield_to_author(slot, visitor)
             self._intervene(ConditionEndEvent(self.now, slot))
+
+    def _yield_to_author(self, slot: str, visitor: Visitor) -> None:
+        """Чужое вмешательство может прервать только хозяин."""
+        author = self.authors.get(slot)
+        if not visitor.owner and (author is None or author["id"] != visitor.id):
+            raise Refusal(f"Это сделал другой бог: {author['name']}. Подождите, пока закончится." if author
+                          else "Это может прекратить только хозяин мира.")
+
+    def _act(self, event: Any, visitor: Visitor) -> None:
+        """Вмешательство бога: подписанное и не чаще, чем позволяет перезарядка."""
+        if not self._engine or self.status != "running":
+            return
+        self.gods.check(visitor)
+        slot = event.condition().slot
+        if any(c.slot == slot for c in self._engine.active_conditions()):
+            self._yield_to_author(slot, visitor)
+        event.god = self.authors[slot] = {"id": visitor.id, "name": self.gods.name(visitor)}
+        self.gods.spend(visitor)
+        self._intervene(event)
+        self._tell_you(visitor)
+
+    # --- боги -------------------------------------------------------------
+
+    def name_god(self, name: Any, visitor: Visitor) -> None:
+        self.gods.call(visitor, name)
+        self._show_gods()
+        self._tell_you(visitor)
+
+    def ban(self, visitor_id: Any) -> None:
+        """Закрывает посетителю вход и сразу отключает его страницы."""
+        self.gods.ban(visitor_id)
+        for viewer in [v for v, who in self._viewers.items() if who.id == visitor_id]:
+            while not viewer.empty():
+                viewer.get_nowait()
+            viewer.put_nowait(None)
+            del self._viewers[viewer]
+        self._show_gods()
+
+    def remove_news(self, post_id: Any) -> None:
+        """Прячет слова бога из ленты и прекращает действие новости. В журнале они остаются."""
+        post = self.posts.get(post_id)
+        if not post or not post["god"] or post["city"] != "news":
+            return
+        for shown in self.posts.values():
+            if shown is post:
+                shown.update(text=REMOVED_TEXT, removed=True)
+            elif shown["parent"] and shown["parent"]["id"] == post_id:
+                shown["parent"]["text"] = REMOVED_TEXT
+        self.end_condition(self._slots.get(post_id))
+        self._broadcast({"kind": "removed", "id": post_id, "text": REMOVED_TEXT})
+
+    def _show_gods(self, but: Optional[asyncio.Queue] = None) -> None:
+        message = {"kind": "gods", **self.gods.describe(self._viewers.values())}
+        for viewer in list(self._viewers):
+            if viewer is not but:
+                self.tell(viewer, message)
+
+    def _you(self, visitor: Visitor) -> Message:
+        return {"kind": "you", "id": visitor.id, "owner": visitor.owner, "named": visitor.id in self.gods.names,
+                "name": self.gods.name(visitor), "wait": self.gods.wait(visitor)}
+
+    def _tell_you(self, visitor: Visitor) -> None:
+        for viewer in [v for v, who in self._viewers.items() if who.id == visitor.id]:
+            self.tell(viewer, self._you(visitor))
 
     def _intervene(self, event: Any) -> None:
         if self._engine and self.status == "running":
@@ -279,6 +351,7 @@ class World:
             "clock": record["clock"],
             "author_id": author["id"] if author else None,
             "city": city["kind"] if city else None,
+            "god": city.get("god") if city else None,
             "topic": raw["topic"],
             "sentiment": raw["sentiment"],
             "text": city["text"] if city else raw.get("text") or write_post(
@@ -295,6 +368,8 @@ class World:
             "replies": 0,
         }
         self.posts[post["id"]] = post
+        if city:
+            self._slots[post["id"]] = city["slot"]
         if author:
             author["posts"] += 1
             self._remember(author["id"], record, "reply" if parent else "post", post_id=post["id"])
@@ -417,24 +492,38 @@ class World:
 
     # --- зрители --------------------------------------------------------
 
-    def join(self) -> asyncio.Queue:
+    def join(self, visitor: Visitor = OWNER) -> asyncio.Queue:
         viewer: asyncio.Queue = asyncio.Queue(maxsize=VIEWER_QUEUE_SIZE)
-        viewer.put_nowait(self.snapshot())
-        self._viewers.add(viewer)
+        self._viewers[viewer] = visitor
+        self._introduce(viewer)
+        self._show_gods(but=viewer)
         return viewer
 
     def leave(self, viewer: asyncio.Queue) -> None:
-        self._viewers.discard(viewer)
+        if self._viewers.pop(viewer, None):
+            self._show_gods()
+
+    def _introduce(self, viewer: asyncio.Queue) -> None:
+        """Всё, что нужно странице, чтобы нарисовать мир с нуля."""
+        visitor = self._viewers[viewer]
+        viewer.put_nowait(self.snapshot())
+        viewer.put_nowait(self._you(visitor))
+        viewer.put_nowait({"kind": "gods", **self.gods.describe(self._viewers.values())})
+
+    def tell(self, viewer: asyncio.Queue, message: Message) -> None:
+        if viewer not in self._viewers:
+            return
+        if viewer.full():
+            # Отставший зритель получит свежий снимок вместо бесконечной очереди
+            while not viewer.empty():
+                viewer.get_nowait()
+            self._introduce(viewer)
+        else:
+            viewer.put_nowait(message)
 
     def _broadcast(self, message: Message) -> None:
         for viewer in list(self._viewers):
-            if viewer.full():
-                # Отставший зритель получит свежий снимок вместо бесконечной очереди
-                while not viewer.empty():
-                    viewer.get_nowait()
-                viewer.put_nowait(self.snapshot())
-            else:
-                viewer.put_nowait(message)
+            self.tell(viewer, message)
 
     async def _tick(self) -> None:
         while True:
@@ -449,6 +538,7 @@ class World:
             {
                 "slot": c.slot, "kind": c.kind, "code": c.code, "title": c.title,
                 "until": convert_sim_time_to_human(c.until), "until_day": get_simulation_day(c.until),
+                "god": self.authors.get(c.slot),
             }
             for c in self._engine.active_conditions()
         ]

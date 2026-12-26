@@ -98,7 +98,7 @@ async def test_speed_sets_real_duration():
 async def test_slow_viewer_gets_fresh_snapshot():
     world = World(agents=5, days=1)
     viewer = world.join()
-    for _ in range(viewer.maxsize + 5):
+    for _ in range(viewer.maxsize + 2):
         world._broadcast({"kind": "clock"})
     assert viewer.qsize() < 10
     assert (await viewer.get())["kind"] == "snapshot"

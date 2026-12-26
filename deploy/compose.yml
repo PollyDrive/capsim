@@ -11,6 +11,7 @@ services:
     restart: unless-stopped
     environment:
       CAPSIM_PASSWORD_HASH: ${CAPSIM_PASSWORD_HASH:?set it in deploy/.env}
+      CAPSIM_OWNER_PASSWORD_HASH: ${CAPSIM_OWNER_PASSWORD_HASH:?set it in deploy/.env}
     volumes:
       - journals:/app/journals
     # Порт намеренно не открыт: сюда ходит только Caddy
