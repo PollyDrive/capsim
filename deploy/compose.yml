@@ -1,0 +1,49 @@
+# Живой город в интернете: Caddy держит HTTPS, приложение снаружи не видно.
+# Запуск описан в deploy/README.md
+name: capsim-live
+
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: capsim-live
+    restart: unless-stopped
+    environment:
+      CAPSIM_PASSWORD_HASH: ${CAPSIM_PASSWORD_HASH:?set it in deploy/.env}
+      CAPSIM_OWNER_PASSWORD_HASH: ${CAPSIM_OWNER_PASSWORD_HASH:?set it in deploy/.env}
+    volumes:
+      - journals:/app/journals
+    # Порт намеренно не открыт: сюда ходит только Caddy
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    pids_limit: 128
+    logging: &logs
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [app]
+    environment:
+      CAPSIM_DOMAIN: ${CAPSIM_DOMAIN:?set it in deploy/.env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    logging: *logs
+
+volumes:
+  journals:
+  caddy_data:
+  caddy_config:

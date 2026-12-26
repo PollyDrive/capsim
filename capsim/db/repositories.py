@@ -8,7 +8,11 @@ from datetime import datetime, date
 from typing import List, Dict, Optional, Any, Set, Tuple
 from uuid import UUID, uuid4
 
-from faker import Faker
+try:
+    from faker import Faker
+    HAS_FAKER = True
+except ImportError:
+    HAS_FAKER = False
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy import select, insert, update, delete, text
@@ -311,6 +315,13 @@ class DatabaseRepository:
             session.add(history_record)
             await session.commit()
             
+    async def bulk_create_person_attribute_history(self, history_records: List["PersonAttributeHistory"]) -> None:
+        """Bulk create person attribute history records in a single transaction to avoid connection explosion."""
+        async with self.SessionLocal() as session:
+            # Add all records in one batch and commit once
+            session.add_all(history_records)
+            await session.commit()
+            
     async def bulk_create_persons(self, persons: List["Person"]) -> None:
         """Bulk create persons (now global)."""
         async with self.SessionLocal() as session:
@@ -368,6 +379,56 @@ class DatabaseRepository:
             )
             return result.scalars().all()
             
+    async def get_latest_agent_attributes(self, person_ids: List[UUID]) -> Dict[UUID, Dict[str, float]]:
+        """
+        Получает последние значения атрибутов агентов из person_attribute_history.
+        
+        Args:
+            person_ids: Список ID агентов
+            
+        Returns:
+            Словарь {person_id: {attribute_name: latest_value}}
+        """
+        if not person_ids:
+            return {}
+            
+        async with self.ReadOnlySession() as session:
+            # Получаем последние значения атрибутов для каждого агента
+            query = text("""
+                WITH latest_attributes AS (
+                    SELECT 
+                        person_id,
+                        attribute_name,
+                        new_value,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY person_id, attribute_name 
+                            ORDER BY change_timestamp DESC, created_at DESC
+                        ) as rn
+                    FROM capsim.person_attribute_history
+                    WHERE person_id = ANY(:person_ids)
+                )
+                SELECT person_id, attribute_name, new_value
+                FROM latest_attributes
+                WHERE rn = 1
+            """)
+            
+            result = await session.execute(query, {"person_ids": person_ids})
+            rows = result.fetchall()
+            
+            # Группируем результаты по person_id
+            attributes_by_person = {}
+            for row in rows:
+                person_id = row[0]
+                attribute_name = row[1]
+                new_value = row[2]
+                
+                if person_id not in attributes_by_person:
+                    attributes_by_person[person_id] = {}
+                    
+                attributes_by_person[person_id][attribute_name] = new_value
+                
+            return attributes_by_person
+            
     async def get_person(self, person_id: UUID) -> Optional[Person]:
         """Get person by ID."""
         async with self.ReadOnlySession() as session:
@@ -400,8 +461,46 @@ class DatabaseRepository:
             await session.execute(stmt)
             await session.commit()
             
+    async def bulk_create_trends(self, trends_data: List[Dict]) -> None:
+        """Bulk-создание новых трендов с обработкой дубликатов."""
+        if not trends_data:
+            return
+        
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+        async with self.SessionLocal() as session:
+            async with session.begin():
+                try:
+                    # Используем ON CONFLICT DO NOTHING для игнорирования дубликатов
+                    stmt = pg_insert(Trend).values(trends_data)
+                    stmt = stmt.on_conflict_do_nothing(index_elements=['trend_id'])
+                    await session.execute(stmt)
+                except SQLAlchemyError as e:
+                    logger.error(f"Bulk create trends failed: {e}")
+                    # Не пробрасываем ошибку, чтобы не прерывать симуляцию из-за дублей
+                
+    async def bulk_increment_trend_interactions(self, trend_counts: List[Tuple[UUID, int]]) -> None:
+        """Bulk-инкремент взаимодействий для трендов с учетом количества для каждого тренда."""
+        if not trend_counts:
+            return
+        async with self.SessionLocal() as session:
+            try:
+                for trend_id, count in trend_counts:
+                    # ИСПРАВЛЕНИЕ: Используем правильный SQL синтаксис для инкремента с указанием схемы
+                    await session.execute(
+                        text("UPDATE capsim.trends SET total_interactions = total_interactions + :count WHERE trend_id = :trend_id")
+                        .bindparams(count=count, trend_id=trend_id)
+                    )
+                await session.commit()
+            except SQLAlchemyError as e:
+                await session.rollback()
+                logger.error(f"Bulk increment trend interactions failed: {e}")
+                raise
+            
     async def get_simulation_participants_count(self, simulation_id: UUID) -> int:
-        """Get count of participants in simulation."""
+        """
+        Возвращает количество участников в симуляции.
+        """
         async with self.ReadOnlySession() as session:
             result = await session.execute(
                 select(SimulationParticipant).where(
@@ -418,7 +517,7 @@ class DatabaseRepository:
             await session.commit()
             
     async def get_active_trends(self, simulation_id: UUID) -> List[Trend]:
-        """Get active trends for simulation."""
+        """Get all active trends for a simulation."""
         async with self.ReadOnlySession() as session:
             result = await session.execute(
                 select(Trend).where(Trend.simulation_id == simulation_id)
@@ -426,14 +525,15 @@ class DatabaseRepository:
             return result.scalars().all()
             
     async def increment_trend_interactions(self, trend_id: UUID) -> None:
-        """Increment trend interactions count."""
+        """Increment interaction count for a trend."""
         async with self.SessionLocal() as session:
-            stmt = update(Trend).where(
-                Trend.trend_id == trend_id
-            ).values(
-                total_interactions=Trend.total_interactions + 1
+            await session.execute(
+                update(Trend).where(
+                    Trend.trend_id == trend_id
+                ).values(
+                    interaction_count=Trend.interaction_count + 1
+                )
             )
-            await session.execute(stmt)
             await session.commit()
             
     # Event operations
@@ -443,20 +543,52 @@ class DatabaseRepository:
             session.add(event)
             await session.commit()
             
-    async def bulk_create_events(self, events: List[Event]) -> None:
-        """Bulk create events."""
+    async def bulk_create_events(self, events_data: List[Dict]) -> None:
+        """Bulk-создание новых событий."""
+        if not events_data:
+            return
+        
+        from ..db.models import Event as DBEvent
+        
+        # Импортируем функцию конвертации времени
+        try:
+            from ..common.time_utils import convert_sim_time_to_human
+        except ImportError:
+            convert_sim_time_to_human = None
+        
         async with self.SessionLocal() as session:
-            session.add_all(events)
-            await session.commit()
+            # Создаем объекты Event из данных
+            db_events = []
+            for event_data in events_data:
+                # Очищаем данные от служебных полей
+                cleaned_data = event_data.copy()
+                cleaned_data.pop("type", None)
+                
+                if 'timestamp' in cleaned_data and 'action_timestamp' not in cleaned_data and convert_sim_time_to_human:
+                    cleaned_data['action_timestamp'] = convert_sim_time_to_human(cleaned_data['timestamp'])
+                
+                # Конвертируем processed_at обратно в datetime
+                if "processed_at" in cleaned_data and isinstance(cleaned_data["processed_at"], str):
+                    cleaned_data["processed_at"] = datetime.fromisoformat(cleaned_data["processed_at"].replace("Z", "+00:00"))
+                
+                # Конвертируем UUID строки обратно в UUID объекты
+                if "simulation_id" in cleaned_data and isinstance(cleaned_data["simulation_id"], str):
+                    cleaned_data["simulation_id"] = UUID(cleaned_data["simulation_id"])
+                if "agent_id" in cleaned_data and cleaned_data["agent_id"] and isinstance(cleaned_data["agent_id"], str):
+                    cleaned_data["agent_id"] = UUID(cleaned_data["agent_id"])
+                if "trend_id" in cleaned_data and cleaned_data["trend_id"] and isinstance(cleaned_data["trend_id"], str):
+                    cleaned_data["trend_id"] = UUID(cleaned_data["trend_id"])
+                
+                db_event = DBEvent(**cleaned_data)
+                db_events.append(db_event)
             
-            logger.info(json.dumps({
-                "event": "events_bulk_created",
-                "count": len(events)
-            }))
+            # Добавляем все события в сессию
+            session.add_all(db_events)
+            await session.commit()
             
     # Affinity and interests operations
     async def load_affinity_map(self) -> Dict[str, Dict[str, float]]:
-        """Load affinity map from database."""
+        """Load the entire affinity map from the database."""
         async with self.ReadOnlySession() as session:
             result = await session.execute(select(AffinityMap))
             affinity_map = {}
@@ -525,40 +657,33 @@ class DatabaseRepository:
             
     # Batch operations
     async def bulk_update_persons(self, updates: List[Dict[str, Any]]) -> None:
-        """Bulk update person attributes."""
+        """Bulk update Person records."""
+        if not updates:
+            return
         async with self.SessionLocal() as session:
             for update_data in updates:
-                person_id = update_data.pop('id')
-                stmt = update(Person).where(Person.id == person_id).values(**update_data)
+                stmt = update(Person).where(Person.id == update_data['id']).values(**{k: v for k, v in update_data.items() if k != 'id'})
                 await session.execute(stmt)
-                
             await session.commit()
             
     async def bulk_update_simulation_participants(self, updates: List[Dict[str, Any]]) -> None:
-        """Bulk update simulation participant attributes."""
+        """Bulk update SimulationParticipant records."""
+        if not updates:
+            return
         async with self.SessionLocal() as session:
             for update_data in updates:
-                simulation_id = update_data.pop('simulation_id')
-                person_id = update_data.pop('person_id')
+                simulation_id = update_data['simulation_id']
+                person_id = update_data['person_id']
                 stmt = update(SimulationParticipant).where(
                     SimulationParticipant.simulation_id == simulation_id,
                     SimulationParticipant.person_id == person_id
-                ).values(**update_data)
+                ).values(**{k: v for k, v in update_data.items() if k not in ['simulation_id', 'person_id']})
                 await session.execute(stmt)
-                
             await session.commit()
             
     async def batch_commit_states(self, updates: List[Dict[str, Any]]) -> None:
         """
-        Batch commit state updates with retry logic.
-        
-        Args:
-            updates: List of update dictionaries with format:
-                {
-                    'table': 'persons' | 'simulation_participants',
-                    'id': UUID,  # person_id for persons, (simulation_id, person_id) for participants
-                    'updates': Dict[str, Any]  # fields to update
-                }
+        DEPRECATED: This method is now handled by the simulation engine's
         """
         if not updates:
             return
@@ -692,4 +817,54 @@ class DatabaseRepository:
                     "energy_level": (row.energy_level_min, row.energy_level_max),
                     "time_budget": (row.time_budget_min, row.time_budget_max),
                 }
-            return ranges 
+            return ranges
+
+    async def sync_profession_config_from_yaml(self, professions_config: Dict) -> None:
+        """Синхронизирует конфигурацию профессий из YAML в таблицу agents_profession."""
+        if not professions_config:
+            return
+            
+        async with self.ReadOnlySession() as session:
+            # Очищаем таблицу
+            await session.execute(text("TRUNCATE TABLE capsim.agents_profession RESTART IDENTITY CASCADE"))
+            
+            # Подготавливаем данные для вставки
+            insert_data = []
+            for profession, prof_config in professions_config.items():
+                attributes = prof_config.get('attributes', {})
+                
+                # Извлекаем диапазоны атрибутов
+                financial_capability = attributes.get('financial_capability', [1, 5])
+                trend_receptivity = attributes.get('trend_receptivity', [1, 5])
+                social_status = attributes.get('social_status', [1, 5])
+                energy_level = attributes.get('energy_level', [1, 5])
+                time_budget = attributes.get('time_budget', [1, 5])
+                
+                insert_data.append({
+                    "profession": profession,
+                    "financial_capability_min": financial_capability[0],
+                    "financial_capability_max": financial_capability[1],
+                    "trend_receptivity_min": trend_receptivity[0],
+                    "trend_receptivity_max": trend_receptivity[1],
+                    "social_status_min": social_status[0],
+                    "social_status_max": social_status[1],
+                    "energy_level_min": energy_level[0],
+                    "energy_level_max": energy_level[1],
+                    "time_budget_min": time_budget[0],
+                    "time_budget_max": time_budget[1],
+                })
+            
+            # Вставляем данные
+            if insert_data:
+                await session.execute(text("""
+                    INSERT INTO capsim.agents_profession (
+                        profession, financial_capability_min, financial_capability_max, 
+                        trend_receptivity_min, trend_receptivity_max, social_status_min, social_status_max, 
+                        energy_level_min, energy_level_max, time_budget_min, time_budget_max
+                    ) VALUES (
+                        :profession, :financial_capability_min, :financial_capability_max, 
+                        :trend_receptivity_min, :trend_receptivity_max, :social_status_min, :social_status_max, 
+                        :energy_level_min, :energy_level_max, :time_budget_min, :time_budget_max
+                    )
+                """), insert_data)
+                await session.commit() 

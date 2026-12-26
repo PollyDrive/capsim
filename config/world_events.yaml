@@ -1,0 +1,129 @@
+# Рычаги «бога»: что происходит с миром, когда меняется погода, выходит закон или новость.
+#
+# title      короткое название
+# news       что об этом напишет город; эту запись читают и обсуждают все
+# topic      тема записи, sentiment её тон
+# hours      сколько действует
+# effects    разовое изменение у каждого человека
+# recovery   во сколько раз быстрее (>1) или медленнее (<1) возвращаются силы
+# mood       сдвиг вероятности вдохновляющего поста (0.2 = +20 п.п.): число для всех тем или по темам
+# income     множитель зарплаты, прибавку платит казна
+# tax        сколько прибавить к подоходному налогу (0.3 = +30 п.п.), он идёт в казну
+# fraud      во сколько раз чаще (>1) или реже (<1) удаются обманы
+# cost       сколько закон стоит казне, на жителя
+# ad_ban     реклама не разжигает желание покупать, её авторов читают меньше
+# only_positive  тревожные посты запрещены
+
+WEATHER:
+  sun:
+    title: Ясно
+    news: Над городом чистое небо и тепло. Парки и дворы полны людей.
+    topic: HEALTH
+    sentiment: Positive
+    hours: 8
+    recovery: 1.3
+    mood: 0.2
+    effects: {energy_level: 0.3}
+  rain:
+    title: Ливень
+    news: Над городом ливень. До вечера не прояснится, на дорогах вода.
+    topic: HEALTH
+    sentiment: Negative
+    hours: 6
+    recovery: 0.7
+    mood: -0.15
+    effects: {energy_level: -0.2}
+  heat:
+    title: Жара
+    news: В городе сильная жара. Врачи просят пить воду и беречь силы.
+    topic: HEALTH
+    sentiment: Negative
+    hours: 8
+    recovery: 0.4
+    mood: -0.15
+    effects: {energy_level: -0.4}
+  storm:
+    title: Буря
+    news: На город идёт буря. Ветер валит деревья, в домах мигает свет.
+    topic: HEALTH
+    sentiment: Negative
+    hours: 5
+    recovery: 0.5
+    mood: -0.3
+    effects: {energy_level: -0.4, time_budget: -0.3}
+
+LAWS:
+  tax:
+    title: Новый налог
+    news: Принят закон о новом налоге. Его заплатят все жители, уже сегодня.
+    topic: ECONOMIC
+    sentiment: Negative
+    hours: 48
+    mood: {ECONOMIC: -0.35}
+    tax: 0.1
+    effects: {financial_capability: -0.5}
+  payout:
+    title: Выплаты всем
+    news: Принят закон о разовых выплатах. Деньги получит каждый житель.
+    topic: ECONOMIC
+    sentiment: Positive
+    hours: 48
+    mood: {ECONOMIC: 0.3}
+    effects: {financial_capability: 1.0}
+  short_day:
+    title: Короткий рабочий день
+    news: Принят закон о коротком рабочем дне. Людей отпускают домой раньше.
+    topic: HEALTH
+    sentiment: Positive
+    hours: 24
+    mood: {HEALTH: 0.2, CULTURE: 0.2, SPORT: 0.2}
+    effects: {time_budget: 1.0}
+  raise:
+    title: Рост зарплат
+    news: Принят закон о росте зарплат. Работающие начнут получать больше уже этой ночью.
+    topic: ECONOMIC
+    sentiment: Positive
+    hours: 48
+    mood: {ECONOMIC: 0.2}
+    income: 1.2
+  ad_ban:
+    title: Запрет рекламы
+    news: Принят закон о запрете рекламы. Блогерам и торговцам придётся говорить тише.
+    topic: ECONOMIC
+    sentiment: Negative
+    hours: 48
+    ad_ban: true
+  tax_break:
+    title: Налоговые каникулы
+    news: Принят закон о налоговых каникулах. Два дня зарплату платят целиком, казна подождёт.
+    topic: ECONOMIC
+    sentiment: Positive
+    hours: 48
+    mood: {ECONOMIC: 0.2}
+    tax: -1.0
+  patrol:
+    title: Патрули против мошенников
+    news: Принят закон о патрулях. Мошенников ищут и в сети, и на улицах.
+    topic: CONSPIRACY
+    sentiment: Positive
+    hours: 48
+    mood: {CONSPIRACY: 0.2}
+    fraud: 0.15
+    cost: 0.2
+  quiet:
+    title: Запрет тревожных новостей
+    news: Принят закон о спокойной ленте. Тревожные посты теперь под запретом.
+    topic: CONSPIRACY
+    sentiment: Negative
+    hours: 24
+    only_positive: true
+
+# Новость, написанная вручную
+NEWS:
+  hours: 4
+  mood: 0.25        # в сторону тона новости, только по её теме
+
+# Запись города читают все и отвечают на неё охотнее, чем на пост соседа
+CITY_POST:
+  virality: 3.0
+  reply_boost: 5.0

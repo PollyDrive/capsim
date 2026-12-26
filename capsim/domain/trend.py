@@ -2,7 +2,7 @@
 Trend - класс для представления информационных трендов в симуляции.
 """
 
-from typing import Optional
+from typing import Optional, List
 from uuid import UUID, uuid4
 from datetime import datetime, timedelta
 from dataclasses import dataclass, field
@@ -62,8 +62,14 @@ class Trend:
     # v1.9 sentiment
     sentiment: str = Sentiment.POSITIVE.value  # "Positive" | "Negative"
     
+    # Слова, если они важны для хода событий: речь кандидата, критика, петиция
+    speech: Optional[str] = None
+    purpose: Optional[str] = None  # campaign, critic или petition
+
     # Simulation metadata
     simulation_id: UUID = field(default_factory=uuid4)
+    posted_at: Optional[float] = None  # минута симуляции, когда пост вышел
+    reply_boost: float = 1.0  # во сколько раз охотнее на него отвечают
 
     # ------------------------------
     # Dataclass hooks / validation
@@ -85,7 +91,7 @@ class Trend:
         if self.total_interactions == 0:
             return self.base_virality_score
             
-        logarithmic_bonus = 0.05 * math.log(self.total_interactions + 1)
+        logarithmic_bonus = 0.01 * math.log(self.total_interactions + 1)
         return min(5.0, self.base_virality_score + logarithmic_bonus)
         
     def add_interaction(self) -> None:
@@ -126,7 +132,7 @@ class Trend:
     def create_from_action(
         cls,
         topic: str,
-        originator_id: UUID,
+        originator_id: Optional[UUID],
         simulation_id: UUID,
         base_virality: float,
         coverage_level: str = CoverageLevel.LOW.value,
@@ -138,7 +144,7 @@ class Trend:
         
         Args:
             topic: Тема тренда
-            originator_id: ID агента-автора
+            originator_id: ID агента-автора; None, если пишет город
             simulation_id: ID симуляции
             base_virality: Базовая виральность
             coverage_level: Уровень охвата

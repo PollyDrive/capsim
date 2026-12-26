@@ -1,39 +1,51 @@
-# CAPSIM v1.8 Action Configuration
+# CAPSIM v2.0 Action Configuration
 # Defines cooldowns, limits, effects, and profession weights for all agent actions
+# v2.0: Added energy costs for realistic resource management
 
 COOLDOWNS:
-  POST_MIN: 40      # v1.9: longer cooldown for posts
-  SELF_DEV_MIN: 30  # v1.9 spec
+  POST_MIN: 40      # Согласно ТЗ v1.9
+  SELF_DEV_MIN: 30  # Согласно ТЗ v1.9
 
 LIMITS:
-  MAX_PURCHASES_DAY: 5  # Maximum purchases per agent per day
+  MAX_PURCHASES_DAY: 5  # Согласно ТЗ v1.8
 
 EFFECTS:
   POST:
-    time_budget: -0.15   # v1.9 time cost
-    energy_level: -0.20  # v1.9 energy cost
-    social_status: 0.05  # small immediate bonus
+    time_budget: -0.15   # Согласно ТЗ v1.9 (time_cost)
+    energy_level: -0.50  # v2.0: ИСПРАВЛЕНО - теперь тратит энергию (base_activity + post_action)
+    social_status: 0.05  # Согласно ТЗ v1.9 (social_bonus)
   
   SELF_DEV:
-    time_budget: -0.80
-    energy_level: 0.45
-    social_status: 0.10
+    time_budget: -0.80   # Согласно ТЗ v1.9 (time_cost)
+    energy_level: 0.05   # v2.0: ИСПРАВЛЕНО - меньший бонус, учитывая базовую трату
+    social_status: 0.10  # Согласно ТЗ v1.9 (social_bonus)
   
   PURCHASE:
     L1:
-      cost_range: [0.1, 1.0]
-      energy_level: 0.30
-      time_budget: -0.10
+      cost_range: [0.1, 1.0]     # Согласно ТЗ v1.9
+      energy_level: -0.10        # v2.0: ИСПРАВЛЕНО - теперь тратит энергию (base_activity + purchase_action)
+      time_budget: -0.10         # Согласно ТЗ v1.9 (time_cost)
     L2:
-      cost_range: [1.1, 2.4]
-      energy_level: 0.45
-      time_budget: -0.10
-      social_status: 0.05
+      cost_range: [1.1, 2.4]     # Согласно ТЗ v1.9
+      energy_level: 0.05         # v2.0: ИСПРАВЛЕНО - меньший бонус, учитывая базовую трату
+      time_budget: -0.10         # Согласно ТЗ v1.9 (time_cost)
+      social_status: 0.05        # Согласно ТЗ v1.9 (social_bonus)
     L3:
-      cost_range: [2.5, 3.5]
-      energy_level: 0.70
-      time_budget: -0.10
-      social_status: 0.20
+      cost_range: [2.5, 3.5]     # Согласно ТЗ v1.9
+      energy_level: 0.30         # v2.0: ИСПРАВЛЕНО - меньший бонус, учитывая базовую трату
+      time_budget: -0.10         # Согласно ТЗ v1.9 (time_cost)
+      social_status: 0.20        # Согласно ТЗ v1.9 (social_bonus)
+
+# Восстановление интереса к ленте: доля разрыва с личной нормой,
+# которую агент закрывает за каждые 20 минут симуляции
+RECEPTIVITY:
+  recovery_rate: 0.05
+
+# Темп дня: человек распределяет свободное время до ночи, а не тратит всё утром
+DAY_PACE:
+  time_reserve: 0.5          # с меньшим запасом времени пост не написать
+  average_action_time: 0.45  # средняя цена одного дела вместе с внезапными ответами
+  min_interval: 20           # минут между делами, не меньше
 
 SHOP_WEIGHTS:
   Businessman: 1.20
@@ -48,3 +60,8 @@ SHOP_WEIGHTS:
   SpiritualMentor: 0.80
   Philosopher: 0.75
   Unemployed: 0.60 
+  Student: 0.70
+  Artisan: 0.80
+  Marketer: 1.10
+  Athlete: 0.90
+  Fraudster: 1.20

@@ -1,0 +1,7 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Hashes of the detect-secrets baseline and a variable name in the Makefile"
+paths = ['''\.secrets\.baseline$''']
+regexes = ['''admin:\$\$GRAFANA_PASSWORD''']

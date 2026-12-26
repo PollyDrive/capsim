@@ -1,0 +1,9 @@
+# Что нужно живому городу. После правки: см. deploy/README.md, «Обновить библиотеки»
+fastapi
+uvicorn[standard]
+PyYAML
+SQLAlchemy
+structlog
+prometheus-client
+psutil
+python-dotenv
