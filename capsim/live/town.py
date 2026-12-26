@@ -12,7 +12,7 @@ from typing import Any, Dict, NamedTuple, Optional, Set
 from ..common.mechanics import MECHANICS
 from ..domain.schedule import SHORT_DAY, SLEEP, WORK as ON_SHIFT, Routine, activity, clock_hour, next_bed
 
-HOMES = 10
+HOMES = 5
 
 PLACES: Dict[str, str] = {
     "factory": "Завод", "office": "Офисы", "hospital": "Больница", "school": "Школа", "hall": "Мэрия",
@@ -26,11 +26,13 @@ WORK: Dict[str, Optional[str]] = {
     "Businessman": "office", "SpiritualMentor": "temple", "Philosopher": "library", "Unemployed": None,
     "Teacher": "school", "Artist": "theatre", "Doctor": "hospital",
     "Student": "school", "Artisan": "shop", "Marketer": "office", "Athlete": "stadium", "Fraudster": "mall",
+    "Journalist": "office",
 }
 
 PURCHASES = {"L1": "shop", "L2": "mall", "L3": "showroom"}
 ITEMS = {"одежда": "mall", "жильё": "office"}  # остальное продают там, где велит уровень покупки
 VIRTUES = {"education": "library", "sport": "stadium", "spiritual": "temple", "art": "theatre"}
+CARE = {profession: WORK[profession] for profession in ("Doctor", "Teacher", "SpiritualMentor")}
 LEISURE = ("park", "park", "square", "cafe", "stadium", "theatre", "mall")
 SHELTER = {"park": "cafe", "square": "hall", "stadium": "mall"}
 

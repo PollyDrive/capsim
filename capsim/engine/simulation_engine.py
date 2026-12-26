@@ -16,12 +16,14 @@ from datetime import datetime, timedelta
 from dataclasses import dataclass, field
 
 from ..domain import schedule
+from ..domain.care import ReceptionEvent
 from ..domain.feed import form_circles
 from ..domain.market import Market
 from ..domain.person import Person
 from ..domain.politics import CityHall
+from ..domain.press import NewsroomEvent, Press
 from ..common.mechanics import MECHANICS, headcount
-from ..domain.trend import Trend
+from ..domain.trend import Trend, side
 from ..domain.events import (
     BaseEvent, EventPriority, PublishPostAction, PurchaseAction, SelfDevAction,
     EnergyRecoveryEvent, SaveDailyTrendEvent, WakeUpEvent,
@@ -95,6 +97,7 @@ class SimulationEngine:
         self._hall_told: Optional[Dict[str, Any]] = None
         # Лавки, завод и реклама
         self.market = Market()
+        self.press = Press()
         # События, пришедшие извне: сработают немедленно
         self.interventions: List[BaseEvent] = []
 
@@ -483,6 +486,8 @@ class SimulationEngine:
         first_events = [
             EnergyRecoveryEvent(EnergyRecoveryEvent.INTERVAL_MIN),
             SaveDailyTrendEvent(midnight - 60.0),    # 23:00
+            ReceptionEvent(30.0),
+            NewsroomEvent(60.0),
             *(WakeUpEvent(schedule.next_wake(a.routine, 0.0), a.id) for a in self.agents if a.routine),
         ]
         for event in first_events:
@@ -727,6 +732,26 @@ class SimulationEngine:
         """Действует ли закон о коротком рабочем дне."""
         return any(c.code == schedule.SHORT_DAY for c in self.active_conditions())
 
+    def talk_of_the_town(self) -> Optional[Trend]:
+        """Самый вирусный из свежих постов: он подталкивает писать и тех, кто промолчал бы."""
+        since, best = self.current_time - MECHANICS["TRENDS"]["fresh_hours"] * 60, None
+        for trend in reversed(self.active_trends.values()):  # посты лежат по порядку выхода
+            if trend.posted_at is not None and trend.posted_at < since:
+                break
+            if best is None or trend.calculate_current_virality() > best.calculate_current_virality():
+                best = trend
+        return best
+
+    def usual_topics(self) -> Dict[str, float]:
+        """Какую долю каждая тема занимала бы в ленте, если бы люди друг друга не читали. В сумме 1."""
+        shares: Dict[str, float] = {}
+        for person in self.agents:
+            own = person.own_topics(self.affinity_map)
+            whole = sum(own.values()) or 1.0
+            for topic, weight in own.items():
+                shares[topic] = shares.get(topic, 0.0) + weight / whole / len(self.agents)
+        return shares
+
     def fraud_factor(self) -> float:
         """Во сколько раз законы помогают или мешают мошенникам."""
         return self.gullibility * math.prod(c.fraud for c in self.active_conditions())
@@ -756,13 +781,25 @@ class SimulationEngine:
         """
         active = self.active_conditions()
         if any(c.only_positive for c in active):
-            return "Positive"
+            return self._shade("Positive", topic, author, parent)
         inspiring = 0.5 + occasion + sum(c.mood_for(topic) for c in active)
         if author:
             inspiring += author.tone_shift(topic)
         if parent:
-            inspiring += MECHANICS["TONE"]["reply"] * (1 if parent.sentiment == "Positive" else -1)
-        return "Positive" if random.random() < min(0.95, max(0.05, inspiring)) else "Negative"
+            inspiring += MECHANICS["TONE"]["reply"] * (1 if side(parent.sentiment) == "Positive" else -1)
+        good = random.random() < min(0.95, max(0.05, inspiring))
+        return self._shade("Positive" if good else "Negative", topic, author, parent)
+
+    @staticmethod
+    def _shade(tone: str, topic: str, author: Optional[Person], parent: Optional[Trend]) -> str:
+        """Хороший пост может развлекать, а плохой возмущать. Шутки и возмущение в ветке заразны."""
+        shade = "Funny" if tone == "Positive" else "Angry"
+        share = MECHANICS["TONE"][shade.lower()] * MECHANICS["SHADES"][shade]["topics"].get(topic.upper(), 1.0)
+        if shade == "Angry" and author and author.cheated > 0.5:
+            share *= MECHANICS["SHADES"]["cheated"]
+        if parent:
+            share *= MECHANICS["SHADES"]["echo" if parent.sentiment == shade else "aside"]
+        return shade if random.random() < share else tone
 
     async def _process_event(self, event: BaseEvent) -> None:
         """
@@ -1470,9 +1507,7 @@ class SimulationEngine:
                 continue
             
             # Агент принимает решение о действии
-            current_trend = None
-            if self.active_trends:
-                current_trend = max(self.active_trends.values(), key=lambda t: t.calculate_current_virality())
+            current_trend = self.talk_of_the_town()
             
             action_name = agent.decide_action_v18(current_trend, self.current_time, short_day)
             
@@ -1501,6 +1536,7 @@ class SimulationEngine:
                         topic=best_topic,
                         timestamp=event_timestamp
                     )
+                    post_event.because = agent.lured_by(best_topic)
                     
                     self.add_event(post_event, EventPriority.AGENT_ACTION, event_timestamp)
                     self._track_agent_daily_action(agent.id)

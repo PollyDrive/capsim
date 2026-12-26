@@ -29,9 +29,19 @@ class TrendTopic(Enum):
 
 
 class Sentiment(Enum):
-    """Тональность тренда."""
-    POSITIVE = "Positive"
-    NEGATIVE = "Negative"
+    """Тональность тренда. У каждой стороны, хорошей и плохой, есть свой оттенок."""
+    POSITIVE = "Positive"  # вдохновляет
+    NEGATIVE = "Negative"  # тревожит
+    FUNNY = "Funny"        # развлекает
+    ANGRY = "Angry"        # возмущает
+
+
+TONES = tuple(tone.value for tone in Sentiment)
+
+
+def side(sentiment: str) -> str:
+    """К какой стороне относится тон: Positive или Negative."""
+    return "Positive" if sentiment in ("Positive", "Funny") else "Negative"
 
 
 @dataclass
@@ -60,11 +70,13 @@ class Trend:
     total_interactions: int = 0
 
     # v1.9 sentiment
-    sentiment: str = Sentiment.POSITIVE.value  # "Positive" | "Negative"
+    sentiment: str = Sentiment.POSITIVE.value  # один из TONES
     
     # Слова, если они важны для хода событий: речь кандидата, критика, петиция
     speech: Optional[str] = None
-    purpose: Optional[str] = None  # campaign, critic, petition или ad
+    purpose: Optional[str] = None  # campaign, critic, petition, report, ad или scam
+    story: Optional[str] = None  # код события: у новости города и у репортажа о нём
+    spark: float = 0.0  # 0..1, насколько пост заражает своей темой
     ad: Optional[str] = None  # лавка, которую рекламирует пост
 
     # Simulation metadata
@@ -78,8 +90,8 @@ class Trend:
     # ------------------------------
 
     def __post_init__(self):
-        if self.sentiment not in (Sentiment.POSITIVE.value, Sentiment.NEGATIVE.value):
-            raise ValueError(f"Invalid sentiment '{self.sentiment}'. Must be 'Positive' or 'Negative'.")
+        if self.sentiment not in TONES:
+            raise ValueError(f"Invalid sentiment '{self.sentiment}'. Must be one of {TONES}.")
         
     def calculate_current_virality(self) -> float:
         """
@@ -159,7 +171,7 @@ class Trend:
 
         sentiment_val = (
             sentiment
-            if sentiment in (Sentiment.POSITIVE.value, Sentiment.NEGATIVE.value)
+            if sentiment in TONES
             else random.choice([Sentiment.POSITIVE.value, Sentiment.NEGATIVE.value])
         )
 

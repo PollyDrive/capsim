@@ -11,8 +11,9 @@ from typing import Any, Dict, Optional, Union, TYPE_CHECKING
 
 import yaml
 
+from ..common.mechanics import MECHANICS
 from .events import BaseEvent, EventPriority, TrendInfluenceEvent
-from .trend import CoverageLevel, Trend
+from .trend import CoverageLevel, Trend, side
 
 if TYPE_CHECKING:
     from ..engine.simulation_engine import SimulationEngine
@@ -59,7 +60,7 @@ class CityNewsEvent(BaseEvent):
 
     def condition(self) -> Condition:
         spec = CATALOG["NEWS"]
-        shift = spec["mood"] if self.sentiment == "Positive" else -spec["mood"]
+        shift = spec["mood"] if side(self.sentiment) == "Positive" else -spec["mood"]
         return Condition(
             slot=f"news-{self.event_id}", kind=self.kind, code="news", title="Новость",
             until=self.timestamp + spec["hours"] * 60, mood={self.topic: shift},
@@ -105,6 +106,8 @@ class CityNewsEvent(BaseEvent):
             sentiment=self.sentiment,
         )
         trend.posted_at, trend.reply_boost = self.timestamp, spec["reply_boost"]
+        trend.spark = MECHANICS["TRENDS"]["god_news" if self.kind == "news" else "news"]
+        trend.story = self.condition().code
         engine.active_trends[str(trend.trend_id)] = trend
         self.created_trend = trend
         engine.add_to_batch_update({

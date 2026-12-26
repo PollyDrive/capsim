@@ -4,6 +4,7 @@ import asyncio
 import json
 import time
 from collections import Counter
+from itertools import count
 from types import SimpleNamespace
 
 import pytest
@@ -11,10 +12,13 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from capsim.common.topic_mapping import get_all_topic_codes
+from capsim.domain.politics import HallNewsEvent
+from capsim.domain.trend import TONES
+from capsim.domain.world_events import CATALOG
 from capsim.live.app import create_app
-from capsim.live.storyteller import Purse, Storyteller
+from capsim.live.storyteller import PaidApi, Purse, Storyteller, Subscription
 from capsim.live.pins import HALF_LIFE_MIN, PIN_FROM, Pins
-from capsim.live.voice import MANNERS, NEWS, PHRASES, PROFESSION_VOICE, REPLIES, manner_of, write_post
+from capsim.live.voice import ABOUT, AGREE, DISAGREE, MANNERS, PHRASES, SCAMS, manner_of, write_post, write_reply
 from capsim.live.world import SPEEDS, World
 
 
@@ -28,18 +32,10 @@ def _collect(socket, until, seconds=8.0):
     raise AssertionError("condition not met")
 
 
-def test_every_topic_and_profession_has_a_voice():
-    for topic in get_all_topic_codes():
-        for sentiment in ("Positive", "Negative"):
-            for profession in PROFESSION_VOICE:
-                assert write_post("x", topic, sentiment, profession)
-    assert set(NEWS) == set(get_all_topic_codes())
-    assert len(REPLIES) == 4
-
-
 def test_text_is_stable_for_the_same_post():
-    reply_to = {"name": "Анна", "sentiment": "Negative"}
-    assert write_post("a", "SPORT", "Positive", "Worker", reply_to) == write_post("a", "SPORT", "Positive", "Worker", reply_to)
+    assert write_post("a", "SPORT", "Positive", "dry") == write_post("a", "SPORT", "Positive", "dry")
+    to = {"name": "Анна", "sentiment": "Negative", "text": "", "about": None}
+    assert write_reply("a", "Positive", to) == write_reply("a", "Positive", to)
 
 
 def test_feed_streams_posts_with_reach_and_writes_journal(tmp_path):
@@ -167,8 +163,8 @@ class FakeClaude:
     """Отвечает как Messages API, запоминая запросы."""
 
     def __init__(self, reply=None):
-        self.requests = []
-        self.reply = reply or (lambda posts: [{"number": p["номер"], "text": f"слова {p['автор']}"} for p in posts])
+        self.requests, self.numbers = [], count()
+        self.reply = reply or (lambda posts: [{"number": p["номер"], "text": f"слова {next(self.numbers)}"} for p in posts])
         self.messages = self
 
     async def create(self, **request):
@@ -186,7 +182,7 @@ PRICE = 1000 * 0.1e-6 + 200 * 0.5e-6  # один ответ FakeClaude
 
 def test_claude_writes_replies_in_order_and_journal_keeps_words(tmp_path):
     claude = FakeClaude()
-    world = World(agents=50, days=1, journal_dir=tmp_path, storyteller=Storyteller(client=claude))
+    world = World(agents=50, days=1, journal_dir=tmp_path, storyteller=Storyteller(writer=PaidApi(client=claude)))
     with TestClient(create_app(world)) as client:
         with client.websocket_connect("/ws") as socket:
             socket.receive_json()
@@ -198,7 +194,7 @@ def test_claude_writes_replies_in_order_and_journal_keeps_words(tmp_path):
     written = [p for p in posts if p["by_claude"]]
     assert all(p["parent"] and p["text"].startswith("слова ") for p in written)
     briefs = [b for r in claude.requests for b in json.loads(r["messages"][0]["content"])["написать"]]
-    assert all(b["характер"] and b["отвечает_на"] for b in briefs)
+    assert all(b["характер"] and b["начало_ветки"] for b in briefs)
     records = [json.loads(line) for line in next(tmp_path.glob("*.jsonl")).read_text(encoding="utf-8").splitlines()]
     assert {r["post_id"] for r in records if r["type"] == "text"} >= {p["id"] for p in written}
 
@@ -211,7 +207,7 @@ def test_claude_is_not_called_while_nobody_watches():
 
     async def scenario():
         claude = FakeClaude()
-        world = World(agents=50, days=1, storyteller=Storyteller(client=claude))
+        world = World(agents=50, days=1, storyteller=Storyteller(writer=PaidApi(client=claude)))
         replies = lambda: sum(p["parent"] is not None for p in world.posts.values())
         world.set_speed(SPEEDS[3])
         await world.start()
@@ -240,15 +236,15 @@ def test_season_spending_never_exceeds_the_limit(tmp_path):
 
     async def scenario():
         claude = FakeClaude()
-        teller = Storyteller(Purse(0.01, path), client=claude)
+        teller = Storyteller(Purse(0.01, path), PaidApi(client=claude))
         teller.begin(3)
         for _ in range(100):
-            await teller.write({}, [{"автор": "А"}])
+            await teller.write([{"автор": "А"}])
         assert not teller.active and 0 < teller.purse.spent <= 0.01
         assert teller.purse.spent == pytest.approx(len(claude.requests) * PRICE)
 
         # Перезапуск сервера и новый мир в том же сезоне денег не добавляют
-        again = Storyteller(Purse(0.01, path), client=claude)
+        again = Storyteller(Purse(0.01, path), PaidApi(client=claude))
         again.begin(3)
         assert again.purse.spent == pytest.approx(teller.purse.spent)
         again.begin(4)
@@ -258,13 +254,13 @@ def test_season_spending_never_exceeds_the_limit(tmp_path):
 
 def test_lost_answer_is_counted_as_paid(tmp_path):
     async def scenario():
-        slow = Storyteller(Purse(0.01), client=FakeClaude(lambda posts: TimeoutError()))
-        await slow.write({}, [{"автор": "А"}])
+        slow = Storyteller(Purse(0.01), PaidApi(client=FakeClaude(lambda posts: TimeoutError())))
+        await slow.write([{"автор": "А"}])
         assert slow.purse.spent > 0.001
         refusal = RuntimeError("no")
         refusal.status_code = 429
-        refused = Storyteller(Purse(0.01), client=FakeClaude(lambda posts: refusal))
-        await refused.write({}, [{"автор": "А"}])
+        refused = Storyteller(Purse(0.01), PaidApi(client=FakeClaude(lambda posts: refusal)))
+        await refused.write([{"автор": "А"}])
         assert refused.purse.spent == pytest.approx(0)
     asyncio.run(scenario())
     broken = tmp_path / "spending.json"
@@ -280,20 +276,48 @@ def test_lost_answer_is_counted_as_paid(tmp_path):
 def test_every_manner_has_phrases_of_its_own():
     for manner in MANNERS:
         for topic in get_all_topic_codes():
-            for tone in ("Positive", "Negative"):
-                assert len(PHRASES["posts"][manner][topic][tone]) >= 20
-                assert all(len(PHRASES["replies"][manner][topic][before][tone]) >= 8 for before in ("Positive", "Negative"))
+            assert all(len(PHRASES[manner][topic][tone]) >= 7 for tone in TONES)
     assert {manner_of(str(i), "Doctor") for i in range(200)} == set(MANNERS)
     assert manner_of("a", "Doctor") == manner_of("a", "Doctor")
 
 
-def test_phrases_do_not_repeat_while_there_are_fresh_ones():
-    said = Counter()
-    shelf = PHRASES["replies"]["dry"]["SPORT"]["Positive"]["Negative"]
-    texts = [write_post(str(i), "SPORT", "Negative", "Worker", {"name": "Анна", "sentiment": "Positive"}, "dry", said)
-             for i in range(len(shelf))]
-    assert len(set(texts)) == len(shelf) and not any("{" in t for t in texts)
-    assert "{" not in write_post("x", "SPORT", "Negative", "Worker", {"name": None, "sentiment": "Positive"}, "dry", said)
+def test_scams_ask_for_money_on_every_topic():
+    ordinary = {text for topics in PHRASES.values() for tones in topics.values() for posts in tones.values() for text, _ in posts}
+    for topic in get_all_topic_codes():
+        for tone in ("Positive", "Negative"):
+            assert len(SCAMS[topic][tone]) >= 4 and not ordinary & set(SCAMS[topic][tone])
+            assert write_post("x", topic, tone, "dry", scam=True) in SCAMS[topic][tone]
+
+
+def test_every_city_event_has_answers_about_it():
+    events = {event.code for event in HallNewsEvent.__subclasses__()}
+    assert events and "politics" not in events
+    for code in {*events, *CATALOG["WEATHER"], *CATALOG["LAWS"], "news", "speech", "critic", "petition", "ad", "scam", "fraud", "market"}:
+        assert all(len(ABOUT[code][tone]) >= 3 for tone in TONES), code
+
+
+def test_thread_stays_on_topic_and_does_not_repeat():
+    said, thread = Counter(), []
+    to = {"name": None, "sentiment": "Positive", "text": "Город выбирает мэра.", "about": "campaign"}
+    for n in range(len(ABOUT["campaign"]["Negative"])):
+        thread.append(write_reply(str(n), "Negative", to, thread, said))
+    assert set(thread) == set(ABOUT["campaign"]["Negative"])
+
+    # Своих слов больше нет: дальше короткие реплики, тоже без повторов
+    for n in range(10):
+        thread.append(write_reply(f"more {n}", "Negative", to, thread, said))
+    assert len(set(thread)) == len(thread) and not any("{" in text for text in thread)
+
+    neighbour = {"name": "Анна", "sentiment": "Negative", "text": thread[0], "about": None}
+    answers = [write_reply(str(n), "Negative", neighbour) for n in range(60)]
+    assert {a.replace("Анна", "{name}") for a in answers} <= set(AGREE)
+    assert write_reply("x", "Positive", neighbour).replace("Анна", "{name}") in DISAGREE
+
+
+def test_posts_do_not_repeat_while_there_are_fresh_ones():
+    said, shelf = Counter(), PHRASES["dry"]["SPORT"]["Negative"]
+    texts = [write_post(str(i), "SPORT", "Negative", "dry", said) for i in range(len(shelf))]
+    assert len(set(texts)) == len({text for text, _ in shelf})
 
 
 def test_pins_hold_hot_threads_and_let_them_go():
@@ -326,17 +350,38 @@ def test_thread_is_shown_whole():
 
 def test_storyteller_survives_bad_answers_and_gives_up_without_access():
     async def scenario():
-        odd = Storyteller(client=FakeClaude(lambda posts: [{"number": 9, "text": "мимо"}, {"number": 1, "text": " "}]))
-        assert await odd.write({}, [{"автор": "А"}, {"автор": "Б"}]) == [None, None] and odd.active
+        odd = Storyteller(writer=PaidApi(client=FakeClaude(lambda posts: [{"number": 9, "text": "мимо"}, {"number": 1, "text": " "}])))
+        assert await odd.write([{"автор": "А"}, {"автор": "Б"}]) == [None, None] and odd.active
 
         denied = RuntimeError("no")
         denied.status_code = 401
-        closed = Storyteller(client=FakeClaude(lambda posts: denied))
-        assert await closed.write({}, [{"автор": "А"}]) == [None]
+        closed = Storyteller(writer=PaidApi(client=FakeClaude(lambda posts: denied)))
+        assert await closed.write([{"автор": "А"}]) == [None]
         assert not closed.active and closed.problem
 
-        flaky = Storyteller(client=FakeClaude(lambda posts: TimeoutError()))
+        flaky = Storyteller(writer=PaidApi(client=FakeClaude(lambda posts: TimeoutError())))
         for _ in range(3):
-            await flaky.write({}, [{"автор": "А"}])
+            await flaky.write([{"автор": "А"}])
         assert not flaky.active
+    asyncio.run(scenario())
+
+
+def test_subscription_never_gets_paid_keys_and_reports_expired_login(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key-of-another-bill")
+    monkeypatch.setenv("OPENCODE_API_KEY", "key-of-another-bill")
+    program = tmp_path / "claude"
+
+    def pretend(answer):
+        program.write_text(f"#!/bin/sh\ncat > /dev/null\nenv > {tmp_path}/env\ncat <<'END'\n{json.dumps(answer)}\nEND\n")
+        program.chmod(0o755)
+
+    async def scenario():
+        teller = Storyteller(Purse(2), Subscription(program=str(program)))
+        pretend({"is_error": False, "structured_output": {"posts": [{"number": 1, "text": "Иду голосовать."}]}})
+        assert await teller.write([{"начало_ветки": "Выборы"}]) == ["Иду голосовать."]
+        assert "key-of-another-bill" not in (tmp_path / "env").read_text() and teller.purse.spent == 1
+
+        pretend({"is_error": True, "result": "Failed to authenticate: run claude auth login"})
+        assert await teller.write([{"начало_ветки": "Выборы"}]) == [None]
+        assert teller.purse.spent == 1 and "войти" in teller.problem
     asyncio.run(scenario())

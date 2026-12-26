@@ -11,6 +11,7 @@ import os
 import math
 
 from ..common.mechanics import MECHANICS
+from .trend import side
 from . import schedule
 
 if TYPE_CHECKING:
@@ -86,9 +87,15 @@ class Person:
     greed: Optional[float] = None  # тяга к чужим деньгам; узнаётся, когда человек получает власть
     comfort: Optional[float] = None  # каким достатком человек живёт последние дни: взгляды меняет он, а не зарплата за вечер
     cheated: float = 0.0  # 0..1, обида на мошенников
+    wary: float = 0.0  # 0..1, научился распознавать обман
+    calm: float = 0.0  # 0..1, плохие посты задевают слабее
+    cared: Dict[str, float] = field(default_factory=dict)  # профессия -> когда этот человек помогал в последний раз
     trust: float = 0.0  # доверие мэру, от -1 до 1
     sympathy: Dict[UUID, float] = field(default_factory=dict)  # к кандидатам, за время кампании
     on_mind: Optional[str] = None  # тема, о которой хочется написать
+    hooked: Dict[str, float] = field(default_factory=dict)  # 0..1, насколько тема зацепила в ленте
+    hooked_by: Dict[str, UUID] = field(default_factory=dict)  # какой пост зацепил последним
+    weary: Dict[str, float] = field(default_factory=dict)  # 0..1, насколько тема надоела
 
     # Склонность профессий к темам; запасной вариант, если карты из БД нет.
     # Синхронизировано с bootstrap.py:affinity_data
@@ -110,6 +117,7 @@ class Person:
         "Marketer": {"Economic": 5, "Health": 3, "Spiritual": 1, "Conspiracy": 2, "Science": 3, "Culture": 4, "Sport": 3},
         "Athlete": {"Economic": 2, "Health": 5, "Spiritual": 2, "Conspiracy": 1, "Science": 2, "Culture": 2, "Sport": 5},
         "Fraudster": {"Economic": 4, "Health": 3, "Spiritual": 3, "Conspiracy": 5, "Science": 1, "Culture": 1, "Sport": 1},
+        "Journalist": {"Economic": 4, "Health": 3, "Spiritual": 1, "Conspiracy": 4, "Science": 3, "Culture": 4, "Sport": 3},
     }
 
     def __post_init__(self) -> None:
@@ -183,13 +191,8 @@ class Person:
                 
         return None
         
-    def choose_topic(self, affinity_map: Optional[Dict[str, Dict[str, float]]] = None) -> str:
-        """
-        Выбирает тему поста: чем сильнее интерес и склонность профессии, тем вероятнее.
-
-        Returns:
-            Код темы из topic_mapping (ECONOMIC, HEALTH, ...)
-        """
+    def own_topics(self, affinity_map: Optional[Dict[str, Dict[str, float]]] = None) -> Dict[str, float]:
+        """Насколько каждая тема близка человеку самому, без влияния ленты."""
         from capsim.common.topic_mapping import interest_category_to_topics, lookup_by_topic
 
         profession_affinity = (affinity_map or {}).get(self.profession) or self.BASE_AFFINITIES.get(self.profession, {})
@@ -198,12 +201,32 @@ class Person:
             for topic in interest_category_to_topics(category):
                 # Куб усиливает главный интерес, но оставляет шанс остальным темам
                 weights[topic] = max(interest, 0.0) ** 3 * lookup_by_topic(profession_affinity, topic, 2.5)
+        return weights
 
+    def choose_topic(self, affinity_map: Optional[Dict[str, Dict[str, float]]] = None) -> str:
+        """
+        Выбирает тему поста: своя, та, что зацепила в ленте, и реже та, что надоела.
+
+        Returns:
+            Код темы из topic_mapping (ECONOMIC, HEALTH, ...)
+        """
+        weights = {topic: weight * (1 + self._pull(topic)) * (1 - self.weary.get(topic, 0.0) / 2)
+                   for topic, weight in self.own_topics(affinity_map).items()}
         if not any(weights.values()):
             return "ECONOMIC"
         if self.on_mind in weights:
             weights[self.on_mind] *= MECHANICS["ON_MIND"]
         return random.choices(list(weights), weights=list(weights.values()))[0]
+
+    def _pull(self, topic: str) -> float:
+        """Насколько лента подталкивает писать на эту тему: 0 никак."""
+        # Квадрат: пара постов почти не действует, а волна захватывает
+        return MECHANICS["TRENDS"]["pull"] * self.hooked.get(topic, 0.0) ** 2 * (1 - self.weary.get(topic, 0.0))
+
+    def lured_by(self, topic: str) -> Optional[UUID]:
+        """Какой пост подсказал тему. None, если человек написал бы о ней и сам."""
+        pull = self._pull(topic)
+        return self.hooked_by.get(topic) if random.random() < pull / (1 + pull) else None
 
     def tone_shift(self, topic: str) -> float:
         """Насколько состояние человека склоняет его к вдохновляющему (+) или тревожному (-) посту."""
@@ -224,17 +247,39 @@ class Person:
         self.desire = min(1.0, self.desire + spec["aligned" if aligned else "other"])
         self.wish = wish
 
-    def absorb_post(self, topic: str, sentiment: str, aligned: bool, post_id: Optional[UUID] = None) -> None:
-        """Чужой пост оставляет след: настроение и вдохновение."""
-        positive = sentiment == "Positive"
-        memory = MECHANICS["TONE"]["feed_memory"]
-        self.feed_mood = self.feed_mood * memory + (1 - memory) * (1 if positive else -1)
+    def absorb_post(self, topic: str, sentiment: str, aligned: bool, post_id: Optional[UUID] = None,
+                    spark: float = 0.0) -> None:
+        """
+        Чужой пост оставляет след: настроение, вдохновение и тему, которая цепляет или уже надоела.
 
+        Args:
+            spark: Насколько пост заражает своей темой (0..1)
+        """
+        self._catch(topic.upper(), aligned, post_id, spark)
+        positive = side(sentiment) == "Positive"
+        memory = MECHANICS["TONE"]["feed_memory"]
+        self.feed_mood = self.feed_mood * memory + (1 - memory) * (1 if positive else self.calm - 1)
+
+        if sentiment in MECHANICS["SHADES"]:  # смешное и возмутительное на охоту к делам не влияют
+            return
         spec = MECHANICS["INSPIRATION"]
         push = spec["negative"] if not positive else spec["aligned"] if aligned else spec["other"]
         self.inspiration = max(0.0, min(1.0, self.inspiration + push))
         if positive and aligned:
             self.inspired_by, self.inspired_post = topic.upper(), post_id
+
+    def _catch(self, topic: str, aligned: bool, post_id: Optional[UUID], spark: float) -> None:
+        spec, held, weary = MECHANICS["TRENDS"], self.hooked.get(topic, 0.0), self.weary.get(topic, 0.0)
+        push = spec["catch" if aligned else "catch_other"] * spark * (1 - weary)
+        self.hooked[topic] = held + push * (1 - held)
+        self.weary[topic] = min(1.0, weary + spec["tires"] * (1 - weary))
+        if post_id and (push >= held or topic not in self.hooked_by):  # запоминается то, что зацепило сильнее
+            self.hooked_by[topic] = post_id
+
+    def vent(self, topic: str) -> None:
+        """Человек высказался, и тема отпускает."""
+        if topic in self.hooked:
+            self.hooked[topic] *= MECHANICS["TRENDS"]["vented"]
 
     def follow(self, author_id: UUID) -> None:
         """Автор попадает в круг; если места нет, забывается самый давний."""
@@ -253,6 +298,11 @@ class Person:
         self.comfort += (float(self.financial_capability) - self.comfort) * MECHANICS["TONE"]["comfort_pace"]
         self.inspiration *= MECHANICS["INSPIRATION"]["fading"]
         self.desire *= MECHANICS["ADVERTISING"]["fading"]
+        self.wary *= MECHANICS["CARE"]["Teacher"]["fades"]
+        self.calm *= MECHANICS["CARE"]["SpiritualMentor"]["fades"]
+        for feelings, left in ((self.hooked, "holds"), (self.weary, "rest")):
+            for topic in feelings:
+                feelings[topic] *= MECHANICS["TRENDS"][left]
 
     def choose_virtue(self) -> str:
         """Выбирает вид саморазвития: education, sport, spiritual или art."""
@@ -610,6 +660,10 @@ class Person:
             "Fraudster": {
                 "Economics": (3.00, 3.60), "Wellbeing": (1.00, 1.60), "Spirituality": (1.50, 2.10),
                 "Knowledge": (0.80, 1.40), "Creativity": (1.20, 1.80), "Society": (4.00, 4.60)
+            },
+            "Journalist": {
+                "Economics": (2.60, 3.20), "Wellbeing": (1.40, 2.00), "Spirituality": (0.80, 1.40),
+                "Knowledge": (3.10, 3.70), "Creativity": (2.60, 3.20), "Society": (4.00, 4.60)
             }
         }
         

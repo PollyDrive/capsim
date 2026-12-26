@@ -4,180 +4,44 @@
 Движок решает, кто, о чём и в каком тоне пишет. Здесь подбираются только слова,
 поэтому текст никогда не меняет ход симуляции. Фразы написаны без форм прошедшего
 времени, чтобы подходить автору любого пола.
+
+Ответ всегда берётся с полки того, на что отвечают: у новости города она в config/replies.yaml,
+у поста жителя лежит рядом с самим постом в config/phrases.json.
 """
 
 import json
 import random
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Collection, Dict, List, Optional
 
 import yaml
+
+from ..domain.trend import side
 
 CONFIG = Path(__file__).resolve().parents[2] / "config"
 PHRASES_PATH = CONFIG / "phrases.json"
 _manners = yaml.safe_load((CONFIG / "manners.yaml").read_text(encoding="utf-8"))
 MANNERS: Dict[str, Dict[str, Any]] = _manners["MANNERS"]
 LIKES_WEIGHT: float = _manners["LIKES_WEIGHT"]
-ANY_TOPIC = "ANY"  # ответы на записи города годятся для любой темы
 
-NEWS: Dict[str, Dict[str, List[str]]] = {
-    "ECONOMIC": {
-        "Positive": [
-            "В нашем районе открываются сразу три новые мастерские, и везде ищут людей.",
-            "Цены на продукты вторую неделю стоят на месте.",
-            "Соседний завод берёт стажёров и платит с первого дня.",
-            "Ставка по вкладам снова выше, чем рост цен.",
-            "На рынке сегодня полно покупателей, торговля ожила.",
-            "Малому бизнесу обещают налоговые каникулы.",
-        ],
-        "Negative": [
-            "Опять подорожало всё, от хлеба до проезда.",
-            "Говорят, готовят новый налог, и платить будем мы.",
-            "На нашей улице закрылся третий магазин за месяц.",
-            "Аренда снова вверх, а доходы стоят.",
-            "Знакомых отправляют в отпуск без содержания целыми отделами.",
-            "Сбережения тают быстрее, чем получается откладывать.",
-        ],
-    },
-    "HEALTH": {
-        "Positive": [
-            "Неделя без телефона перед сном, и утро стало человеческим.",
-            "В поликлинике теперь принимают без очереди, проверено.",
-            "Десять тысяч шагов в день, и спина больше не напоминает о себе.",
-            "Во дворе собирается группа на утреннюю зарядку, места есть.",
-            "Меньше сахара, больше воды. Простое работает.",
-        ],
-        "Negative": [
-            "Полгорода кашляет, а все делают вид, что ничего не происходит.",
-            "Запись к врачу только через месяц.",
-            "Сплю по пять часов и чувствую, как заканчиваются силы.",
-            "Лекарства из привычного списка пропали из трёх аптек подряд.",
-            "Вокруг все устали так, что это уже считается нормой.",
-        ],
-    },
-    "SPIRITUAL": {
-        "Positive": [
-            "Десять минут тишины утром меняют весь день.",
-            "Сегодня в храме на углу пели так, что прохожие останавливались.",
-            "Благодарность оказалась лучшей привычкой этого года.",
-            "Если перестать спешить, оказывается, что всё уже на месте.",
-            "Помогать без повода, вот и вся практика.",
-        ],
-        "Negative": [
-            "Вокруг столько шума, что себя уже не слышно.",
-            "Все куда-то бегут, и никто не помнит зачем.",
-            "Люди разучились просто сидеть рядом и молчать.",
-            "Кажется, мы променяли смысл на уведомления.",
-            "Пустота внутри не лечится покупками.",
-        ],
-    },
-    "CONSPIRACY": {
-        "Positive": [
-            "Всё тайное выходит наружу, и это хороший знак.",
-            "Люди наконец начали задавать правильные вопросы.",
-            "Сопоставьте даты сами: картина складывается, и мы её видим.",
-            "Соседи собрали архив странных объявлений, читается как детектив.",
-        ],
-        "Negative": [
-            "Вам не кажется странным, что фонари гаснут всегда в одно и то же время?",
-            "Нам опять говорят не всё. Посмотрите, о чём молчат.",
-            "Третий день над домами гул, и никто не может объяснить откуда.",
-            "Слишком много совпадений за одну неделю.",
-            "Объявление сняли через час. Кто успел прочитать, тот понял.",
-        ],
-    },
-    "SCIENCE": {
-        "Positive": [
-            "В университете открыли бесплатный вечерний курс для всех.",
-            "Школьники из соседнего двора собрали метеостанцию, и она работает.",
-            "Новая батарея держит заряд вдвое дольше, первые испытания прошли.",
-            "Библиотека оцифровала старые карты города, можно пропасть на весь вечер.",
-            "Наконец понятное объяснение, почему мы забываем сны.",
-        ],
-        "Negative": [
-            "Лабораторию закрывают, потому что «нет быстрой отдачи».",
-            "Учителей не хватает, уроки ведёт кто придётся.",
-            "Сначала делаем вывод, потом ищем данные. Так сейчас и живём.",
-            "Умные устройства знают о нас больше, чем мы о них.",
-            "Кружок робототехники остался без помещения.",
-        ],
-    },
-    "CULTURE": {
-        "Positive": [
-            "На стене у рынка новый мурал, идите смотреть, пока светло.",
-            "Во дворе сегодня играли джаз. Просто так, для всех.",
-            "Маленький театр собрал полный зал в будний день.",
-            "Нашлась старая киноплёнка с нашей улицей, показ в субботу.",
-            "Книжный обмен у метро разросся на целую стену.",
-        ],
-        "Negative": [
-            "Старый кинотеатр сносят под парковку.",
-            "Везде одна и та же музыка, будто её пишет один человек.",
-            "Музей закрыли «на ремонт» без даты открытия.",
-            "Художники уезжают, мастерские пустеют.",
-            "Афиши полны, а сходить некуда.",
-        ],
-    },
-    "SPORT": {
-        "Positive": [
-            "Наши вытянули матч на последней минуте, двор до сих пор гудит!",
-            "Открыли новую площадку, мяч уже не умолкает.",
-            "Первые пять километров без остановки. Можно всем.",
-            "Дворовая команда едет на городской турнир.",
-        ],
-        "Negative": [
-            "Опять слили игру, которую нельзя было проиграть.",
-            "Стадион закрыт, дети гоняют мяч между машинами.",
-            "Абонемент в зал стоит как крыло самолёта.",
-            "Лучшего игрока продали, и никто не объяснил зачем.",
-        ],
-    },
-}
+# {код события: {тон ответа: фразы}} и короткие реплики, которые подходят любому разговору
+_replies = yaml.safe_load((CONFIG / "replies.yaml").read_text(encoding="utf-8"))
+ABOUT: Dict[str, Dict[str, List[str]]] = _replies["ABOUT"]
+AGREE: List[str] = _replies["AGREE"]
+DISAGREE: List[str] = _replies["DISAGREE"]
+JOKES: List[str] = _replies["JOKES"]
+OUTRAGE: List[str] = _replies["OUTRAGE"]  # возмущается вместе с автором
+OBJECTION: List[str] = _replies["OBJECTION"]  # возмущается автором
 
-PROFESSION_VOICE: Dict[str, Dict[str, List[str]]] = {
-    "ShopClerk": {"Positive": ["Покупатели сегодня улыбаются, за прилавком это видно первым."], "Negative": ["За прилавком такое слышишь по сто раз на дню."]},
-    "Worker": {"Positive": ["Бригада одобряет."], "Negative": ["После смены сил на это уже нет."]},
-    "Developer": {"Positive": ["Редкий случай, когда всё собралось с первого раза."], "Negative": ["Похоже на систему, которую давно не перезапускали."]},
-    "Politician": {"Positive": ["Будем поддерживать и расширять."], "Negative": ["Вопрос беру на личный контроль."]},
-    "Blogger": {"Positive": ["Сохраняйте и отправляйте друзьям!"], "Negative": ["Пишите в ответах, у вас так же?"]},
-    "Businessman": {"Positive": ["Кто первый, того и рынок."], "Negative": ["Считаю убытки и делаю выводы."]},
-    "SpiritualMentor": {"Positive": ["Примите это как подарок."], "Negative": ["Дышите. И это пройдёт."]},
-    "Philosopher": {"Positive": ["Возможно, это и есть хорошая жизнь."], "Negative": ["Вопрос не в том, что происходит, а почему мы привыкли."]},
-    "Unemployed": {"Positive": ["Может, и мне повезёт."], "Negative": ["Времени думать об этом у меня много."]},
-    "Teacher": {"Positive": ["Завтра расскажу об этом классу."], "Negative": ["И как объяснить это детям?"]},
-    "Artist": {"Positive": ["Хочется сразу взять краски."], "Negative": ["Из этого выйдет очень серая картина."]},
-    "Doctor": {"Positive": ["Рекомендую всем, без рецепта."], "Negative": ["Симптомы видны давно, лечить никто не спешит."]},
-    "Student": {"Positive": ["Ради такого и пару проспать не жалко."], "Negative": ["И это перед самой сессией."]},
-    "Artisan": {"Positive": ["Руками сделано, оттого и радует."], "Negative": ["В мастерской об этом с утра говорят."]},
-    "Marketer": {"Positive": ["Готовая история, хоть на вывеску."], "Negative": ["Такое ни одной рекламой не закрасишь."]},
-    "Athlete": {"Positive": ["Заряжает не хуже утренней пробежки."], "Negative": ["Держим темп, хотя ноги уже не те."]},
-    "Fraudster": {"Positive": ["Подробности расскажу лично, места ограничены."], "Negative": ["Я знаю, как на этом не потерять. Пишите."]},
-}
+# {тема: {тон: посты}}, которыми мошенник выманивает деньги
+SCAMS: Dict[str, Dict[str, List[str]]] = yaml.safe_load((CONFIG / "scams.yaml").read_text(encoding="utf-8"))["SCAMS"]
 
-# (тон поста, на который отвечают; тон ответа)
-REPLIES: Dict[tuple, List[str]] = {
-    ("Positive", "Positive"): ["{name}, вот это новость, спасибо!", "Поддерживаю, {name}.", "{name}, у нас то же самое, и это радует.", "Хорошо, что кто-то об этом пишет."],
-    ("Positive", "Negative"): ["{name}, рано радуетесь.", "Не верю я в это, {name}.", "Красиво звучит, {name}, а на деле иначе.", "{name}, вы живёте в другом городе?"],
-    ("Negative", "Positive"): ["{name}, не всё так плохо, посмотрите вокруг.", "Прорвёмся, {name}.", "{name}, зато есть и хорошее.", "Давайте без паники, {name}."],
-    ("Negative", "Negative"): ["{name}, и у меня так же.", "Вот именно, {name}. Сколько можно.", "{name}, дальше будет только хуже.", "Молчать об этом уже нельзя."],
-}
-
-# Ответы на запись города: обращаться по имени не к кому
-CITY_REPLIES: Dict[tuple, List[str]] = {
-    ("Positive", "Positive"): ["Наконец-то хорошие новости!", "Вот так бы каждый день.", "Дожили, радуюсь вместе со всеми."],
-    ("Positive", "Negative"): ["Поверю, когда увижу своими глазами.", "Звучит красиво. А кто за это заплатит?", "Рано радоваться."],
-    ("Negative", "Positive"): ["Справимся, и не такое видели.", "Главное, держаться вместе.", "Переживём. Соседям, если что, помогу."],
-    ("Negative", "Negative"): ["Только этого не хватало.", "Почему об этом говорят в последний момент?", "И так сил нет, а теперь ещё и это."],
-}
-
-
-def _load_phrases() -> Dict[str, Any]:
-    """Запас фраз по характерам; его пишет phrasebook.py. Без него хватит фраз из этого файла."""
-    return json.loads(PHRASES_PATH.read_text(encoding="utf-8")) if PHRASES_PATH.exists() else {}
-
-
-PHRASES = _load_phrases()
+# {характер: {тема: {тон: [[пост, {тон ответа: ответы на него}]]}}}, пишет phrasebook.py
+PHRASES: Dict[str, Any] = json.loads(PHRASES_PATH.read_text(encoding="utf-8"))
+ANSWERS: Dict[str, Dict[str, List[str]]] = {
+    text: answers for topics in PHRASES.values() for tones in topics.values() for posts in tones.values()
+    for text, answers in posts}
 
 
 def manner_of(agent_id: str, profession: str) -> str:
@@ -186,48 +50,54 @@ def manner_of(agent_id: str, profession: str) -> str:
     return random.Random(f"manner {agent_id}").choices(list(MANNERS), weights)[0]
 
 
-def _shelf(*path: str) -> List[str]:
-    found: Any = PHRASES
-    for part in path:
-        found = found.get(part, {})
-    return found or []
+def _least_said(phrases: List[str], rng: random.Random, said: Counter) -> str:
+    least = min(said[p] for p in phrases)
+    phrase = rng.choice([p for p in phrases if said[p] == least])
+    said[phrase] += 1
+    return phrase
 
 
-def write_post(
-    post_id: str,
-    topic: str,
-    sentiment: str,
-    profession: str,
-    reply_to: Optional[Dict[str, str]] = None,
-    manner: str = "",
-    said: Optional[Counter] = None,
-) -> str:
+def write_post(post_id: str, topic: str, sentiment: str, manner: str, said: Optional[Counter] = None,
+               scam: bool = False) -> str:
     """
-    Составляет текст поста.
+    Составляет текст самостоятельного поста.
 
     Args:
-        post_id: Задаёт выбор фраз, поэтому один и тот же пост всегда звучит одинаково
-        reply_to: {"name", "sentiment"} автора и поста, на который отвечают; имя None у города
+        post_id: Задаёт выбор фразы, поэтому один и тот же пост всегда звучит одинаково
         manner: Характер автора из config/manners.yaml
         said: Сколько раз фразы уже звучали; пока на полке есть свежие, повторов нет
+        scam: Пост должен выманить деньги
     """
-    rng = random.Random(post_id)
-    said = Counter() if said is None else said
+    shelf = SCAMS[topic][sentiment] if scam else [text for text, _ in PHRASES[manner][topic][sentiment]]
+    return _least_said(shelf, random.Random(post_id), Counter() if said is None else said)
 
-    def say(phrases: List[str]) -> str:
-        least = min(said[p] for p in phrases)
-        phrase = rng.choice([p for p in phrases if said[p] == least])
-        said[phrase] += 1
-        return phrase
 
-    if reply_to:
-        name, before = reply_to["name"], reply_to["sentiment"]
-        shelf = _shelf("replies", manner, topic if name else ANY_TOPIC, before, sentiment)
-        shelf = [p for p in shelf if name or "{name}" not in p]
-        return say(shelf or (REPLIES if name else CITY_REPLIES)[before, sentiment]).replace("{name}", name or "")
+def write_reply(post_id: str, sentiment: str, to: Dict[str, Any], thread: Collection[str] = (),
+                said: Optional[Counter] = None) -> str:
+    """
+    Составляет ответ.
 
-    news = say(_shelf("posts", manner, topic, sentiment) or NEWS[topic][sentiment])
-    if rng.random() < 0.25:
-        ending = say(_shelf("jobs", profession, sentiment) or PROFESSION_VOICE[profession][sentiment])
-        return f"{news} {ending}" + ("" if ending[-1] in ".!?…" else ".")
-    return news
+    Args:
+        to: На что отвечают: "name" автора (None у города), "sentiment", "text" и "about", код события или цель поста
+        thread: Что в этой ветке уже сказано: повторить это можно, только когда слова кончились
+        said: Сколько раз фразы уже звучали в городе
+    """
+    rng, said = random.Random(post_id), Counter() if said is None else said
+    name = to["name"]
+    together = side(to["sentiment"]) == side(sentiment)
+    if sentiment == "Funny":
+        short = JOKES
+    elif sentiment == "Angry":
+        short = OUTRAGE if together else OBJECTION
+    else:
+        short = AGREE if together else DISAGREE
+    if not name:
+        short = [p for p in short if "{name}" not in p]
+    own = ABOUT.get(to["about"], {}).get(sentiment) or ANSWERS.get(to["text"], {}).get(sentiment) or []
+    for shelf in (own, short):
+        fresh = [p for p in shelf if p.replace("{name}", name or "") not in thread]
+        if fresh:
+            break
+    else:
+        fresh = own + short
+    return _least_said(fresh, rng, said).replace("{name}", name or "")

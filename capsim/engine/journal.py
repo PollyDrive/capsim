@@ -116,6 +116,8 @@ class Journal:
         for name in ("item", "virtue", "price", "shop", "payer", "short", "fee"):
             if getattr(event, name, None):
                 record[name] = getattr(event, name)
+        if getattr(event, "care", None):
+            record["care"], record["helper_id"] = event.care, str(event.helper_id)
         if getattr(event, "because", None):
             record["because"] = str(event.because)
 
@@ -131,7 +133,11 @@ class Journal:
             }
 
         if post and post.speech:
-            record["post"]["text"], record["post"]["purpose"] = post.speech, post.purpose
+            record["post"]["text"] = post.speech
+        if post and post.purpose:
+            record["post"]["purpose"] = post.purpose
+        if post and post.purpose and post.story:
+            record["post"]["story"] = post.story
 
         if post and post.ad:
             record["post"]["ad"] = post.ad

@@ -2,24 +2,26 @@
 // Сцену с материалами и светом рисует stage.js, подписи и дождь ложатся сверху плоским слоем.
 function makeCity(canvas, {color, open, hint}) {
   const MAP = [
-    ['factory', 'office', 'home0', 'hospital', 'home1'],
-    ['home2', 'school', 'hall', 'home3', 'theatre'],
-    ['home4', 'library', 'square', 'mall', 'home5'],
-    ['temple', 'home6', 'cafe', 'shop', 'home7'],
-    ['home8', 'stadium', 'park', 'home9', 'showroom']];
-  const N = 5, ROAD = .36, STEP = 1 + ROAD, SIZE = N * STEP + ROAD, OUTSKIRTS = 4;
+    ['factory', 'office', 'hospital', 'home0'],
+    ['home1', 'school', 'hall', 'theatre'],
+    ['library', 'square', 'mall', 'home2'],
+    ['temple', 'cafe', 'shop', 'home3'],
+    ['stadium', 'park', 'home4', 'showroom']];
+  // Вокруг города кольцо частных домов, дальше лес
+  const COLS = 4, ROWS = 5, ROAD = .36, STEP = 1 + ROAD, SUBURB = 1, FOREST = 4;
+  const WIDE = COLS * STEP + ROAD, LONG = ROWS * STEP + ROAD;
   const OPEN = new Set(['park', 'square', 'stadium']);
-  const TONE = {Positive: '#58d6a2', Negative: '#ff7f8c'};
+  const TONE = {Positive: '#58d6a2', Funny: '#e8dc5a', Negative: '#ff7f8c', Angry: '#ff7038'};
   const FONT = '"Avenir Next","Segoe UI",system-ui,sans-serif';
   const calm = matchMedia('(prefers-reduced-motion:reduce)');
 
-  const stage = makeStage(canvas, {step: STEP, road: ROAD, size: SIZE});
+  const stage = makeStage(canvas, {step: STEP, road: ROAD, size: LONG, middle: [WIDE / 2, LONG / 2]});
   const over = document.createElement('canvas'), ctx = over.getContext('2d');
   over.className = 'over'; over.setAttribute('aria-hidden', 'true'); canvas.after(over);
 
   const hash = text => { let n = 2166136261; for (const c of String(text)) n = Math.imul(n ^ c.charCodeAt(0), 16777619); n = Math.imul(n ^ n >>> 16, 2246822507); n = Math.imul(n ^ n >>> 13, 3266489909); return ((n ^ n >>> 16) >>> 0) / 4294967296; };
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-  const blocks = MAP.flatMap((row, j) => row.map((id, i) => ({id, i, j, n: j * N + i, x: ROAD + i * STEP, y: ROAD + j * STEP})));
+  const blocks = MAP.flatMap((row, j) => row.map((id, i) => ({id, i, j, n: j * COLS + i, x: ROAD + i * STEP, y: ROAD + j * STEP})));
   const blockOf = Object.fromEntries(blocks.map(b => [b.id, b]));
   const road = i => i * STEP + ROAD / 2;
 
@@ -73,10 +75,10 @@ function makeCity(canvas, {color, open, hint}) {
         box(x + .56, y + .06, .2, .2, 0, .24, '#6c6a66', 0); tube(x + .86, y + .2, 0, .075, .3, '#8e9294', 10); tube(x + .86, y + .4, 0, .075, .24, '#8e9294', 10);
       },
       office({x, y, n}) {
-        heights.office = 2;
+        heights.office = 1.3;
         box(x + .05, y + .05, .72, .7, 0, .12, '#9b978e', 3, 8, n);
-        slab(x + .1, y + .1, .34, .56, .12, 1.72, '#51646d', 2, 1, n); slab(x + .47, y + .1, .26, .42, .12, 1.15, '#5e6a6c', 2, 2, n);
-        tube(x + .27, y + .3, 1.84, .006, .34, '#b9bcbd'); ball(x + .27, y + .3, 2.17, .012, '#ff5a45', 7);
+        slab(x + .1, y + .1, .34, .56, .12, 1.1, '#51646d', 2, 1, n); slab(x + .47, y + .1, .26, .42, .12, .72, '#5e6a6c', 2, 2, n);
+        tube(x + .27, y + .3, 1.22, .006, .26, '#b9bcbd'); ball(x + .27, y + .3, 1.47, .012, '#ff5a45', 7);
         tree(x + .86, y + .2); tree(x + .87, y + .55, .9);
       },
       hospital({x, y, n}) {
@@ -156,21 +158,32 @@ function makeCity(canvas, {color, open, hint}) {
       },
     };
     S.clear();
-    S.add('box', SIZE / 2, -.02, SIZE / 2, 90, .02, 90, '#808080', 8);
+    S.add('box', WIDE / 2, -.02, LONG / 2, 90, .02, 90, '#808080', 8);
     for (const b of blocks) (DRAW[b.id] ?? home)(b);
     for (const b of blocks) for (const p of [.34, 1.02]) for (const [a, c] of [[.03, p - ROAD / 2], [p - ROAD / 2, .03]]) {
       if (a > .97 || c > .97) continue;
       tube(b.x + a, b.y + c, 0, .004, .24, '#54585a'); box(b.x + a - (a < c ? .04 : .006), b.y + c - (a < c ? .006 : .04), a < c ? .045 : .012, a < c ? .012 : .045, .24, .007, '#ffd9a0', 7);
     }
-    // Окраины: безымянные дома, которые тают в дымке
-    for (let j = -OUTSKIRTS; j < N + OUTSKIRTS; j++) for (let i = -OUTSKIRTS; i < N + OUTSKIRTS; i++) {
-      if (i >= 0 && j >= 0 && i < N && j < N) continue;
-      const x = ROAD + i * STEP, y = ROAD + j * STEP, s = hash(`${i}:${j}`), ring = Math.max(-i, -j, i - N + 1, j - N + 1);
-      if (s < .14) { grass(x + .03, y + .03, .94, .94); for (let k = 0; k < 7; k++) tree(x + .1 + hash(s + 'x' + k) * .8, y + .1 + hash(s + 'y' + k) * .8, 1.3); continue; }
-      for (let k = 0; k < 3; k++) {
-        const r = hash(s + 'h' + k), h = .23 + Math.round(r * (1 + ring * 1.6)) * .115;
-        slab(x + (k % 2 ? .52 : .06), y + (k > 1 ? .54 : .08), .38, k ? .36 : .82, 0, h, WALLS[Math.floor(r * 53) % 6], r > .82 ? 2 : 1, r * 20, 25);
+    // За окраиной лес: он закрывает и дороги, город на них кончается
+    const far = 40, west = -FOREST * STEP, east = (COLS + FOREST) * STEP + ROAD, north = west, south = (ROWS + FOREST) * STEP + ROAD, FIELD = '#43562f';
+    grass(west - far, north - far, far, south - north + 2 * far, FIELD); grass(east - ROAD, north - far, far, south - north + 2 * far, FIELD);
+    grass(west, north - far, east - west, far, FIELD); grass(west, south - ROAD, east - west, far, FIELD);
+    for (let j = -FOREST; j < ROWS + FOREST; j++) for (let i = -FOREST; i < COLS + FOREST; i++) {
+      const ring = Math.max(-i, -j, i - COLS + 1, j - ROWS + 1);
+      if (ring <= 0) continue;
+      const x = ROAD + i * STEP, y = ROAD + j * STEP, s = hash(`${i}:${j}`);
+      if (ring > SUBURB) {
+        const left = i < 0 ? x - ROAD : x, top = j < 0 ? y - ROAD : y;
+        grass(left, top, STEP, STEP, '#43562f');
+        for (let k = 0; k < 11; k++) tree(left + hash(s + 'x' + k) * STEP, top + hash(s + 'y' + k) * STEP, 1.3 + hash(s + 's' + k) * .9);
+        continue;
       }
+      grass(x + .03, y + .03, .94, .94);
+      for (let k = 0; k < 3; k++) {
+        const r = hash(s + 'h' + k), a = x + (k % 2 ? .6 : .12), b = y + (k > 1 ? .62 : .14);
+        box(a, b, .26, .2, 0, .15, WALLS[Math.floor(r * 53) % 6], 1, r * 20, 25); gable(a - .015, b - .015, .29, .23, .15, .1, ['#5d4038', '#474b50', '#614a3b'][Math.floor(r * 31) % 3]);
+      }
+      for (const [a, b] of [[.5, .18], [.68, .7], [.1, .5], [.92, .45]]) tree(x + a, y + b, .9 + s * .5);
     }
     stage.ready();
   }
@@ -209,15 +222,35 @@ function makeCity(canvas, {color, open, hint}) {
     if (p.place.startsWith('home')) return [b.x + .4, b.y + .82];
     return p.side ? [b.x + .1 + p.k * .8, b.y + .8 + r() * .15] : [b.x + .8 + r() * .15, b.y + .1 + p.k * .8];
   }
+  // Ходят только по тротуарам: у каждого квартала дорожка вдоль восточного и южного края.
+  // Дорожки продолжают друг друга через улицу, и как раз там нарисована зебра.
+  const EDGE = .945;  // где дорожка внутри квартала; у каждого свой сдвиг, чтобы не идти гуськом
   function route(p) {
-    // Идут у обочины: середина улицы занята машинами
-    const b = blockOf[p.place], end = spot(p), lane = (p.k < .5 ? -1 : 1) * (.135 + p.k % .5 * .08);
-    const X = road(b.i + 1) + lane, Y = road(b.j + 1) + lane, near = (v, i) => Math.abs(v - road(i)) < ROAD / 2;
-    const col = Math.round((p.x - ROAD / 2) / STEP), row = Math.round((p.y - ROAD / 2) / STEP);
-    if (near(p.y, row)) return [[X, p.y], [X, end[1]], end];
-    if (near(p.x, col)) return [[p.x, Y], [end[0], Y], end];
-    const out = road(clamp(Math.floor(p.y / STEP) + 1, 0, N)) + lane;
-    return [[p.x, out], [X, out], [X, end[1]], end];
+    const own = EDGE + (p.k - .5) * .04, X = i => ROAD + i * STEP + own, Y = j => ROAD + j * STEP + own;
+    const cell = (v, n) => clamp(Math.floor(v / STEP), 0, n - 1), near = (a, c) => Math.abs(a - c) < .004;
+    const b = blockOf[p.place], end = spot(p), i = cell(p.x, COLS), j = cell(p.y, ROWS), path = [];
+    // Сначала на дорожку: вдоль улицы (row) или поперёк (col)
+    let row = near(p.y, Y(j)) ? j : null, col = near(p.x, X(i)) ? i : null, x = p.x, y = p.y;
+    if (row == null && col == null) {
+      if (x - ROAD - i * STEP > .78 && !OPEN.has(blocks[j * COLS + i].id)) { col = i; x = X(i); } else { row = j; y = Y(j); }
+      path.push([x, y]);
+    }
+    const side = !OPEN.has(p.place) && !p.place.startsWith('home') && !p.side;  // вход с восточной стороны
+    const best = (n, line, from, to) => [...Array(n).keys()].reduce((m, c) => Math.abs(from - line(c)) + Math.abs(to - line(c)) < Math.abs(from - line(m)) + Math.abs(to - line(m)) - 1e-6 ? c : m, 0);
+    if (side) {
+      if (col !== b.i) {
+        if (row == null) { row = best(ROWS, Y, y, end[1]); path.push([x, Y(row)]); }
+        path.push([X(b.i), Y(row)]);
+      }
+      path.push([X(b.i), end[1]], end);
+    } else {
+      if (row !== b.j) {
+        if (col == null) { col = best(COLS, X, x, end[0]); path.push([X(col), Y(row)]); }
+        path.push([X(col), Y(b.j)]);
+      }
+      path.push([end[0], Y(b.j)], end);
+    }
+    return path;
   }
   function go(p, place, jump) {
     p.place = place;
@@ -237,25 +270,34 @@ function makeCity(canvas, {color, open, hint}) {
     // Постояв, человек переходит на другое место рядом
     if ((p.rest -= dt) < 0) { p.path = [spot(p)]; p.rest = 4 + Math.random() * 9; }
   }
-  const TALL = .15;
+  // Рост по меркам города: этаж .115, машина .062 в высоту. Чуть крупнее настоящего, чтобы людей было видно
+  const SIZE = .56, TALL = .15 * SIZE;
   function figure(p) {
-    const M = stage.moving, {x, y, turn} = p, moving = p.path.length > 0, swing = moving ? Math.sin(p.step) * .02 : 0, fx = Math.sin(turn), fy = Math.cos(turn), side = .013;
-    for (const s of [-1, 1]) M.add('box', x + fy * side * s + fx * swing * s, 0, y - fx * side * s + fy * swing * s, .02, .07, .022, '#23262b', 0, 0, 25, turn);
-    M.add('box', x, .066, y, .054, .055, .032, p.color, 0, 0, 25, turn);
-    for (const s of [-1, 1]) M.add('box', x + fy * .033 * s - fx * swing * s * .7, .064, y - fx * .033 * s - fy * swing * s * .7, .013, .052, .016, p.color, 0, 0, 25, turn);
-    M.add('ball', x, .121, y, .029, .034, .029, p.skin); M.add('ball', x - fx * .003, .13, y - fy * .003, .032, .027, .032, p.hair);
-    if (sky.rain + sky.storm > .5) { M.add('tube', x, .1, y, .003, .08, .003, '#333'); M.add('ball', x, .16, y, .11, .035, .11, p.umbrella, 0); }
-    if (p.id === selected || p.id === hovered) { M.add('tube', x, .003, y, .14, .003, .14, '#ffffff', 7); M.add('tube', x, .004, y, .118, .004, .118, '#2a2d30'); }
+    const {x, y, turn} = p, moving = p.path.length > 0, swing = moving ? Math.sin(p.step) * .02 : 0, fx = Math.sin(turn), fy = Math.cos(turn), side = .013;
+    // Размеры и сдвиги от точки, где стоит человек, даны для роста .15
+    const M = (form, dx, z, dy, w, h, d, ...rest) => stage.moving.add(form, x + dx * SIZE, z * SIZE, y + dy * SIZE, w * SIZE, h * SIZE, d * SIZE, ...rest);
+    for (const s of [-1, 1]) M('box', fy * side * s + fx * swing * s, 0, -fx * side * s + fy * swing * s, .02, .07, .022, '#23262b', 0, 0, 25, turn);
+    M('box', 0, .066, 0, .054, .055, .032, p.color, 0, 0, 25, turn);
+    for (const s of [-1, 1]) M('box', fy * .033 * s - fx * swing * s * .7, .064, -fx * .033 * s - fy * swing * s * .7, .013, .052, .016, p.color, 0, 0, 25, turn);
+    M('ball', 0, .121, 0, .029, .034, .029, p.skin); M('ball', -fx * .003, .13, -fy * .003, .032, .027, .032, p.hair);
+    if (sky.rain + sky.storm > .5) { M('tube', 0, .1, 0, .003, .08, .003, '#333'); M('ball', 0, .16, 0, .11, .035, .11, p.umbrella, 0); }
+    if (p.id === selected || p.id === hovered) { stage.moving.add('tube', x, .003, y, .11, .003, .11, '#ffffff', 7); stage.moving.add('tube', x, .004, y, .09, .004, .09, '#2a2d30'); }
   }
 
   // --- машины: просто жизнь улиц, в симуляции их нет ---
   const PAINT = ['#d9d9d6', '#1d2124', '#5c6468', '#6d2220', '#233b56', '#a9adaf', '#c7a34c'];
-  const cars = Array.from({length: 16}, (_, i) => ({k: hash('car' + i), along: i % 2, line: Math.floor(hash('line' + i) * (N + 1)), way: i % 4 < 2 ? 1 : -1, c: PAINT[i % 7], pos: hash('pos' + i) * 20}));
+  const cars = Array.from({length: 9}, (_, i) => ({k: hash('car' + i), along: i % 2, line: Math.floor(hash('line' + i) * ((i % 2 ? ROWS : COLS) + 1)), way: i % 4 < 2 ? 1 : -1, c: PAINT[i % 7], pos: hash('pos' + i) * 20}));
   function traffic(dt) {
-    const from = -OUTSKIRTS * STEP, span = (N + 2 * OUTSKIRTS) * STEP, busy = time.hour > 7 && time.hour < 21 ? 16 : time.hour > 5 && time.hour < 23.5 ? 9 : 4;
+    const from = -SUBURB * STEP, busy = time.hour > 7 && time.hour < 21 ? 9 : time.hour > 5 && time.hour < 23.5 ? 5 : 2;
     cars.slice(0, busy).forEach(c => {
-      if (!calm.matches) c.pos = (c.pos + dt * (.55 + c.k * .3) * Math.min(3, pace() + .3)) % span;
-      const run = c.way > 0 ? from + c.pos : from + span - c.pos, line = road(c.line) + c.way * (c.along ? .062 : -.062);
+      const span = ((c.along ? COLS : ROWS) + 2 * SUBURB) * STEP;
+      const line = road(c.line) + c.way * (c.along ? .062 : -.062), front = pos => c.way > 0 ? from + pos : from + span - pos;
+      // Пропускает пешехода на зебре и не наезжает на машину впереди
+      const ahead = v => { const gap = (v - front(c.pos)) * c.way; return gap > .02 && gap < .17; };
+      const wait = [...people.values()].some(p => p.path.length && Math.abs((c.along ? p.y : p.x) - road(c.line)) < ROAD / 2 && ahead(c.along ? p.x : p.y))
+        || cars.slice(0, busy).some(o => o !== c && o.along === c.along && o.line === c.line && o.way === c.way && (o.pos - c.pos + span) % span < .2 && (o.pos - c.pos + span) % span > 0);
+      if (!calm.matches && !wait) c.pos = (c.pos + dt * (.55 + c.k * .3) * Math.min(3, pace() + .3)) % span;
+      const run = front(c.pos);
       auto(stage.moving, c.along ? run : line, c.along ? line : run, (c.along ? 0 : .5) + (c.way > 0 ? 0 : 1), c.c, true);
     });
   }
@@ -418,13 +460,18 @@ function makeCity(canvas, {color, open, hint}) {
   }
   hint(null);
 
+  // Внешность одна и та же в городе и на аватарке
+  const SKIN = ['#d9b394', '#c0906b', '#8d5f43', '#5c3d2c'], HAIR = ['#1c1714', '#3a2a20', '#6b4a30', '#8d8780', '#241c19'], CLOTH = ['#1c1f24', '#2d3b4d', '#5b2a2a', '#3c4a3c'];
+  const pick = (list, id, salt) => list[Math.floor(hash(id + salt) * list.length)];
+  const look = id => ({skin: pick(SKIN, id, 's'), hair: pick(HAIR, id, 'h'), umbrella: pick(CLOTH, id, 'u'), cut: Math.floor(hash(id + 'cut') * 3)});
+
   return {
-    works: !!stage,
+    works: !!stage, look,
     load(agents, where) {
-      const old = people, SKIN = ['#d9b394', '#c0906b', '#8d5f43', '#5c3d2c'], HAIR = ['#1c1714', '#3a2a20', '#6b4a30', '#8d8780', '#241c19'], CLOTH = ['#1c1f24', '#2d3b4d', '#5b2a2a', '#3c4a3c'];
+      const old = people;
       people = new Map(agents.map(a => {
-        const k = hash(a.id), pick = (list, salt) => list[Math.floor(hash(a.id + salt) * list.length)];
-        const p = old.get(a.id) ?? {id: a.id, name: a.name, color: color(a), skin: pick(SKIN, 's'), hair: pick(HAIR, 'h'), umbrella: pick(CLOTH, 'u'), k, side: hash(a.id + 'd') < .6, step: 0, turn: k * 6, path: []};
+        const k = hash(a.id);
+        const p = old.get(a.id) ?? {id: a.id, name: a.name, color: color(a), ...look(a.id), k, side: hash(a.id + 'd') < .6, step: 0, turn: k * 6, path: []};
         if (p.place !== where[a.id]) go(p, where[a.id], true);
         return [a.id, p];
       }));
@@ -441,6 +488,7 @@ function makeCity(canvas, {color, open, hint}) {
       bubble = {id: post.author_id, tone: post.sentiment, age: 0, text: post.text.length > room ? post.text.slice(0, room).replace(/[\s.,:;!?]+$/, '') + '…' : post.text};
     },
     buy(id, price) { coins.push({id, text: `−${price.toFixed(1).replace('.', ',')}`, age: 0}); if (coins.length > 24) coins.shift(); },
+    care(id, text) { coins.push({id, text, age: 0}); if (coins.length > 24) coins.shift(); },
     touch(post, ids) { for (const to of ids) if (lines.length < 60) lines.push({from: post.author_id, to, tone: post.sentiment, age: 0}); },
     clock(c) { time = {hour: (c.t / 60 + 8) % 24, paused: c.paused || c.status !== 'running', speed: c.speed}; codes = new Set((c.conditions ?? []).map(x => x.code)); },
     select(id) { selected = id; },

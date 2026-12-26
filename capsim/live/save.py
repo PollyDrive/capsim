@@ -21,12 +21,16 @@ logger = logging.getLogger(__name__)
 SAVED_MODULES = ("capsim.domain", "capsim.engine.simulation_engine", "capsim.live.town", "capsim.live.season")
 
 
-def shape(extra: Iterable[Callable] = ()) -> str:
+def shape(extra: Iterable[Callable] = (), names: Iterable[str] = ()) -> str:
     """
     Отпечаток устройства сохраняемых объектов: их поля и то, как они создаются.
 
     Правка поведения мир не губит, а новое поле делает старое сохранение непригодным:
     иначе мир упал бы посреди сезона.
+
+    Args:
+        extra: Функции, которые собирают сохраняемые словари
+        names: Имена, на которые сохранение ссылается, например места города
     """
     parts = [sys.version.split(".")[1]]
     for name, module in sorted(sys.modules.items()):
@@ -37,6 +41,7 @@ def shape(extra: Iterable[Callable] = ()) -> str:
                 parts.append(f"{name}.{title}{sorted(map(str, kind.__dict__.get('__annotations__', {}).items()))}")
                 parts.append(_source(kind.__dict__.get("__init__")))
     parts.extend(_source(function) for function in extra)
+    parts.extend(sorted(names))
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()
 
 

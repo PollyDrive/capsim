@@ -11,8 +11,10 @@ from typing import Any, Deque, Dict, Iterator, List, Optional, Set
 from ..common.topic_mapping import get_all_topic_codes
 from ..common.time_utils import convert_sim_time_to_human, get_simulation_day
 from ..db.memory_repository import InMemoryRepository
+from ..domain.person import Person
 from ..domain.politics import CAMPS, agenda, main_camp
 from ..domain.schedule import SHORT_DAY, SLEEP, activity
+from ..domain.trend import side
 from ..domain.world_events import CATALOG, CityNewsEvent, ConditionEndEvent, LawEvent, WeatherEvent
 from ..engine.journal import Journal
 from ..engine.simulation_engine import SimulationEngine
@@ -21,9 +23,10 @@ from .gods import OWNER, Gods, Refusal, Visitor
 from .pins import REPLY_HEAT, Pins
 from .season import BREAK_SEC, DAY_MIN, KARMA, Chronicle, Seasons
 from .storyteller import MAX_BATCH, Storyteller
-from .town import ERRAND_MIN, PLACES, Errand, Habits, errand_place, habits, whereabouts
+from .town import CARE, ERRAND_MIN, PLACES, Errand, Habits, errand_place, habits, whereabouts
 from .tuning import Tuning
-from .voice import MANNERS, manner_of, write_post
+from .voice import MANNERS, manner_of, write_post, write_reply
+from .waves import Waves
 
 logger = logging.getLogger(__name__)
 
@@ -36,19 +39,21 @@ SNAPSHOT_PURCHASES = 60
 TIMELINE_LENGTH = 300
 VIEWER_QUEUE_SIZE = 5000
 MAX_NEWS_LENGTH = 280
+HOOKED, WEARY = 0.3, 0.6  # с какой силы увлечение и усталость видны в карточке
+FELT = 0.25  # с этого уровня помощь учителя и наставника ещё заметна
 ECHO_MIN = 240.0  # за сколько минут до и после новости сравнивают тон ленты
 KEEPER_PERIOD_SEC = 1.0
 SAVE_PERIOD_SEC = 30.0
 SAVE_SHARE = 0.005  # на время сохранения мир замирает: большие миры сохраняются реже
 # Из чего состоит мир: всё это переживает перезапуск сервера вместе с движком
 SAVED = ("agents", "posts", "timelines", "where", "asleep", "_habits", "_errands", "authors", "_slots", "hall", "market", "purchases",
-         "now", "status", "_waiting", "chronicle", "break_left", "speed", "said", "pins")
+         "now", "status", "_waiting", "chronicle", "break_left", "speed", "said", "pins", "waves")
 REMOVED_TEXT = "Хозяин мира убрал эту новость."
 
 # Claude не успевает за быстрым временем: что не влезло в очередь, говорит готовыми фразами
 MAX_WAITING_POSTS = 2 * MAX_BATCH
-RECENT_POSTS_FOR_CLAUDE = 12
-THREAD_FOR_CLAUDE = 3
+ABOUT_VOTING = {"campaign", "elected", "speech", "critic", "petition", "referendum"}
+THREAD_FOR_CLAUDE = 10
 # Страница подтверждает, что перед ней живой человек; замолчала, значит, никого нет
 WATCH_SEC = 90.0
 
@@ -56,13 +61,19 @@ TOPIC_NAMES = {
     "ECONOMIC": "экономика", "HEALTH": "здоровье", "SPIRITUAL": "духовное", "CONSPIRACY": "заговоры и странности",
     "SCIENCE": "наука", "CULTURE": "культура", "SPORT": "спорт",
 }
-TONE_NAMES = {"Positive": "вдохновляет", "Negative": "тревожит"}
+REPLY_TONES = {
+    "Positive": "поддерживает или обнадёживает",
+    "Funny": "шутит по-доброму, сухо и по делу, без каламбуров",
+    "Negative": "сомневается, возражает или тревожится",
+    "Angry": "возмущается тем, что произошло или что написали, без ругательств и угроз",
+}
+TONE_NAMES = {"Positive": "вдохновляет", "Funny": "развлекает", "Negative": "тревожит", "Angry": "возмущает"}
 JOB_NAMES = {
     "ShopClerk": "продавец", "Worker": "рабочий", "Developer": "разработчик", "Politician": "политик",
     "Blogger": "блогер", "Businessman": "предприниматель", "SpiritualMentor": "духовный наставник",
     "Philosopher": "философ", "Unemployed": "без работы", "Teacher": "учитель", "Artist": "художник", "Doctor": "врач",
     "Student": "студент", "Artisan": "ремесленник", "Marketer": "маркетолог", "Athlete": "спортсмен",
-    "Fraudster": "мошенник",
+    "Fraudster": "мошенник", "Journalist": "журналист",
 }
 
 ACTION_LABELS = {"PurchaseAction": "purchase", "SelfDevAction": "selfdev"}
@@ -94,7 +105,7 @@ class World:
         self._restarting = asyncio.Lock()
         self._tasks: List[asyncio.Task] = []
         self._keeper: Optional[asyncio.Task] = None
-        self._stamp = save.shape(extra=(World._reset,))
+        self._stamp = save.shape(extra=(World._reset, World._on_record, World._on_post), names=PLACES)
         self._reset()
 
     def _reset(self) -> None:
@@ -115,6 +126,7 @@ class World:
         self.chronicle = Chronicle()
         self.said: Counter = Counter()  # какие готовые фразы уже звучали
         self.pins = Pins()
+        self.waves = Waves()
         self.break_left = BREAK_SEC  # сколько секунд до нового мира, когда этот закончится
         self._sleep_debt = 0.0
         self._journal: Optional[Journal] = None
@@ -157,6 +169,7 @@ class World:
         for person in engine.agents:
             person.feed_mood = legacy.mood
         self._engine = engine
+        self.waves = Waves(engine.usual_topics())
         self._live()
 
     def _live(self) -> None:
@@ -468,6 +481,8 @@ class World:
             self._on_post(record)
         elif "readers" in record:
             self._on_read(record)
+        elif "care" in record:
+            self._on_care(record)
         elif record["type"] in DAY_LABELS:
             self._remember(record["agent_id"], record, DAY_LABELS[record["type"]],
                            payer=record.get("payer"), short=record.get("short"))
@@ -487,19 +502,23 @@ class World:
         self.purchases.append(purchase)
         self._broadcast({"kind": "purchase", "purchase": purchase, "sold": advert["sold"] if advert else 0})
 
+    def _on_care(self, record: Dict[str, Any]) -> None:
+        """Врач, учитель или наставник кому-то помог."""
+        person, helper, care = record["agent_id"], record["helper_id"], record["care"]
+        self._remember(person, record, "cared", care=care, other=helper)
+        self._remember(helper, record, "helps", care=care, other=person)
+        self._send_to(person, CARE[care])
+        visit = {"seq": record["seq"], "t": record["t"], "clock": record["clock"], "agent_id": person, "helper_id": helper, "care": care}
+        self.purchases.append(visit)
+        self._broadcast({"kind": "care", "visit": visit})
+
     def _on_post(self, record: Dict[str, Any]) -> None:
         raw = record["post"]
         city = record.get("city")
         author = None if city else self.agents[record["agent_id"]]
         parent = self.posts.get(raw["parent_id"]) if raw["parent_id"] else None
-        reply_to = None
         if parent:
             parent["replies"] += 1
-            parent_author = self.agents.get(parent["author_id"])
-            reply_to = {
-                "name": parent_author["name"].split()[0] if parent_author else None,
-                "sentiment": parent["sentiment"],
-            }
 
         post = {
             "id": raw["id"],
@@ -512,10 +531,15 @@ class World:
             "god": city.get("god") if city else None,
             "topic": raw["topic"],
             "sentiment": raw["sentiment"],
-            "text": city["text"] if city else raw.get("text") or write_post(
-                raw["id"], raw["topic"], raw["sentiment"], author["profession"], reply_to,
-                author["manner"], self.said),
+            "text": city["text"] if city else raw.get("text") or (
+                self._ready_reply(raw, parent) if parent else
+                write_post(raw["id"], raw["topic"], raw["sentiment"], author["manner"], self.said,
+                           scam=raw.get("purpose") == "scam")),
+            # О чём разговор: код события у города, цель у речи, петиции, рекламы и обмана
+            "about": city["code"] if city else raw.get("story") or {"campaign": "speech"}.get(raw.get("purpose"), raw.get("purpose")),
             "purpose": raw.get("purpose"),
+            "coverage": raw.get("coverage"),
+            "because": self._cited(record.get("because")) if not parent else None,
             "why": city.get("why") if city else None,
             "fee": record.get("fee"),
             "sold": 0,
@@ -532,6 +556,9 @@ class World:
             "thread": 0,  # сколько ответов во всей ветке под постом
         }
         self.posts[post["id"]] = post
+        if post["purpose"] != "ad":
+            self.waves.note(post["id"], post["topic"], self.now, raw["parent_id"] or record.get("because"),
+                            reply=bool(parent))
         if parent:
             for above in self._above(post):
                 above["thread"] += 1
@@ -540,12 +567,31 @@ class World:
             self._slots[post["id"]] = city["slot"]
         if author:
             author["posts"] += 1
-            self._remember(author["id"], record, "reply" if parent else "post", post_id=post["id"])
+            self._remember(author["id"], record, "reply" if parent else "post", post_id=post["id"],
+                           because=None if parent else record.get("because"))
         if self._waiting or (self._worth_claude(post) and self._claude_writes()):
             self._waiting.append(post)
             self._has_waiting.set()
         else:
             self._release(post)
+
+    def _cited(self, post_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        post = self.posts.get(post_id)
+        return {key: post[key] for key in ("id", "author_id", "text")} if post else None
+
+    def _waves(self) -> List[Dict[str, Any]]:
+        """Тренды вместе с постами, с которых они начались."""
+        return [{**wave, "origin": self._cited(wave["origin"])} for wave in self.waves.describe()]
+
+    def _ready_reply(self, raw: Dict[str, Any], parent: Dict[str, Any]) -> str:
+        author = self.agents.get(parent["author_id"])
+        to = {"name": author["name"].split()[0] if author else None,
+              **{key: parent[key] for key in ("sentiment", "text", "about")}}
+        return write_reply(raw["id"], raw["sentiment"], to, self._said_in(parent["root"]), self.said)
+
+    def _said_in(self, root: str) -> List[str]:
+        """Что уже сказано в ветке, по порядку."""
+        return [p["text"] for p in self.posts.values() if p["root"] == root]
 
     def _claude_writes(self) -> bool:
         """Запросы к Claude платные, поэтому без живых зрителей посты остаются с готовыми фразами."""
@@ -592,9 +638,9 @@ class World:
                 batch.append(post)
 
             asked = [p for p in batch if self._worth_claude(p)]
-            texts = await self.storyteller.write(self._scene(), [self._brief(p) for p in asked])
+            texts = await self.storyteller.write([self._brief(p) for p in asked])
             for post, text in zip(asked, texts):
-                if text:
+                if text and text not in self._said_in(post["root"]):
                     post["text"], post["by_claude"] = text, True
                     self._journal.text(post["id"], post["t"], text)
             for post in batch:
@@ -603,41 +649,32 @@ class World:
             if not self._waiting:
                 self._has_waiting.clear()
 
-    def _scene(self) -> Dict[str, Any]:
-        hidden = {post["id"] for post in self._waiting}
-        recent = [p["text"] for p in list(self.posts.values())[-SNAPSHOT_POSTS:] if p["id"] not in hidden]
-        return {
-            "время": convert_sim_time_to_human(self.now),
-            "сейчас_в_городе": [c["title"] for c in self.conditions() if c["kind"] != "news"],
-            "недавние_посты": recent[-RECENT_POSTS_FOR_CLAUDE:],
-        }
-
     def _brief(self, post: Dict[str, Any]) -> Dict[str, Any]:
-        author = self.agents[post["author_id"]]
-        state = author["state"]
+        """
+        Что Claude знает об ответе: только его ветку.
+
+        Другие посты города сюда не попадают: иначе разговор о выборах съезжает на чужие темы.
+        """
+        author, parent = self.agents[post["author_id"]], self.posts[post["parent"]["id"]]
+        parent_author = self.agents.get(parent["author_id"])
+        root = self.posts[post["root"]]
+        hidden = {p["id"] for p in self._waiting}
+        said = [p["text"] for p in self.posts.values()
+                if p["root"] == root["id"] and p["id"] not in {*hidden, root["id"], parent["id"]}]
         brief = {
-            "автор": author["name"],
             "пол": "женский" if author["gender"] == "female" else "мужской",
             "профессия": JOB_NAMES[author["profession"]],
             "характер": MANNERS[author["manner"]]["speech"],
-            "состояние": {
-                "силы": round(state["energy_level"], 1),
-                "деньги": round(state["financial_capability"], 1),
-                "шкала": "от 0 до 5",
-            },
-            "тема": TOPIC_NAMES[post["topic"]],
-            "тон": TONE_NAMES[post["sentiment"]],
+            "тон": REPLY_TONES[post["sentiment"]],
+            "начало_ветки": root["text"],
         }
-        if post["parent"]:
-            parent = self.posts[post["parent"]["id"]]
-            parent_author = self.agents.get(parent["author_id"])
-            brief["отвечает_на"] = {
-                "автор": parent_author["name"] if parent_author else "новости города",
-                "текст": parent["text"],
-            }
-            earlier = [p["text"] for p in self._above(parent)][:THREAD_FOR_CLAUDE]
-            if earlier:
-                brief["раньше_в_ветке"] = earlier[::-1]
+        person = next((p for p in self._engine.agents if str(p.id) == author["id"]), None) if self._engine else None
+        if person and root["about"] in ABOUT_VOTING and self._engine.hall.abstains(person):
+            brief["выборы"] = f"Сам никогда не голосует и подписей не ставит. {self._engine.hall.abstains(person)}"
+        if parent is not root:
+            brief["отвечает_на"] = {"автор": parent_author["name"].split()[0], "текст": parent["text"]}
+        if said:
+            brief["уже_сказали"] = said[-THREAD_FOR_CLAUDE:]
         return brief
 
     def _on_read(self, record: Dict[str, Any]) -> None:
@@ -737,6 +774,8 @@ class World:
             self._move()
             if self.pins.refresh(self.now, len(self.agents)):
                 self._broadcast({"kind": "pins", "posts": self._pinned()})
+            if self.waves.refresh(self.now):
+                self._broadcast({"kind": "waves", "waves": self._waves()})
             self._broadcast({"kind": "clock", **self.clock()})
             await asyncio.sleep(CLOCK_PERIOD_SEC)
 
@@ -758,10 +797,9 @@ class World:
             return "Тексты собраны из готовых фраз."
         if self.storyteller.problem:
             return f"Тексты собраны из готовых фраз: {self.storyteller.problem}."
-        purse = self.storyteller.purse
-        money = f"Потрачено за сезон: ${purse.spent:.3f} из ${purse.limit:.2f}.".replace("$0.", "$0,")
+        money = self.storyteller.bill
         if self.storyteller.spent_out:
-            return f"Предел трат на Claude в этом сезоне достигнут, дальше готовые фразы. {money}"
+            return f"Предел на Claude в этом сезоне достигнут, дальше готовые фразы. {money}"
         return f"Ответы в ветках пишет Claude, остальное собрано из готовых фраз. {money}"
 
     def clock(self) -> Dict[str, Any]:
@@ -795,6 +833,7 @@ class World:
             "asleep": sorted(self.asleep),
             "clock": self.clock(),
             "pins": self._pinned(),
+            "waves": self._waves(),
             "agents": [
                 {key: agent[key] for key in ("id", "name", "gender", "profession")}
                 for agent in self.agents.values()
@@ -818,10 +857,28 @@ class World:
                 "cause": {"text": cause["text"], "author_id": cause["author_id"]} if cause else None,
             })
         person = next((p for p in self._engine.agents if str(p.id) == agent_id), None)
-        politics = {"camp": main_camp(person), "trust": round(person.trust, 2)} if person else None
+        camp = main_camp(person) if person else None
+        politics = {"camp": camp, "hint": CAMPS[camp]["hint"], "trust": round(person.trust, 2),
+                    "abstains": self._engine.hall.abstains(person)} if person else None
         wish = person.wish if person else None
-        return {**agent, "manner": MANNERS[agent["manner"]]["title"], "doing": self._doing(agent_id), "politics": politics, "timeline": timeline,
+        return {**agent, "manner": MANNERS[agent["manner"]]["title"], "manner_hint": MANNERS[agent["manner"]]["hint"], "doing": self._doing(agent_id), "politics": politics, "mind": self._mind(person), "care": self._care(person), "timeline": timeline,
                 "wish": {"item": wish.item, "shop": self.market[wish.shop]["title"]} if wish else None}
+
+    def _care(self, person: Optional[Person]) -> Optional[Dict[str, Any]]:
+        """Скольким человек помог за сезон и что ему самому дали занятие и беседа."""
+        if not person:
+            return None
+        return {"helped": self.chronicle.helped.get(str(person.id), 0) if person.profession in CARE else None,
+                "wary": person.wary >= FELT, "calm": person.calm >= FELT}
+
+    def _mind(self, person: Optional[Person]) -> Optional[Dict[str, Any]]:
+        """Какая тема зацепила человека в ленте и какие ему надоели."""
+        if not person:
+            return None
+        topic = max(person.hooked, key=person.hooked.get, default=None)
+        caught = topic if topic and person.hooked[topic] >= HOOKED else None
+        return {"topic": caught, "by": self._cited(str(person.hooked_by.get(caught))) if caught else None,
+                "weary": [t for t, level in person.weary.items() if level >= WEARY]}
 
     def trace(self, post_id: str) -> Optional[Dict[str, Any]]:
         """След поста: что он изменил в каждом читателе и что они после этого сделали."""
@@ -843,9 +900,9 @@ class World:
         return {"id": post_id, "people": people, "echo": self._echo(post) if post["city"] else None}
 
     def _echo(self, post: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """Как новость города сдвинула тон ленты: доля тревожных постов на её тему до и после."""
+        """Как новость города сдвинула тон ленты: доля тревожных и возмущённых постов на её тему до и после."""
         def worried(start: float, end: float) -> Optional[float]:
-            tones = [p["sentiment"] for p in self.posts.values()
+            tones = [side(p["sentiment"]) for p in self.posts.values()
                      if p["author_id"] and not p["purpose"] and p["topic"] == post["topic"] and start < p["t"] <= end]
             return round(tones.count("Negative") / len(tones), 2) if len(tones) >= 3 else None
 

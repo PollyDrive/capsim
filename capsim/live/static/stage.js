@@ -1,6 +1,6 @@
 // Сцена на WebGL2: материалы, тени, свет по времени суток. О жителях и правилах мира ничего не знает.
 // Координаты: x вправо, z на зрителя (это y карты), y вверх. Один квартал — единица.
-function makeStage(canvas, {step, road, size}) {
+function makeStage(canvas, {step, road, size, middle}) {
   const gl = canvas.getContext('webgl2', {antialias: false, alpha: false, powerPreference: 'high-performance'});
   if (!gl || !gl.getExtension('EXT_color_buffer_float')) return null;
   gl.getExtension('OES_texture_float_linear');
@@ -196,7 +196,7 @@ void main(){vec3 c=texture(uImage,uv).rgb*mix(1.,texture(uShade,uv).r,.95)+textu
   }
 
   // --- камера ---
-  const NEAR = 2, FAR = 60, FOV = .44, center = [size / 2, .25, size / 2];
+  const NEAR = 2, FAR = 60, FOV = .44, center = [middle[0], .25, middle[1]];
   const camera = {turn: .7854, tilt: .62, zoom: 1};
   let view = null, eye = [0, 0, 0], fit = 1;
   function aim() {

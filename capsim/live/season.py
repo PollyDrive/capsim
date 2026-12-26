@@ -7,6 +7,8 @@ from typing import Any, Collection, Dict, List, Optional
 
 import yaml
 
+from ..domain.trend import side
+
 CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "seasons.yaml"
 SEASONS: Dict[str, Any] = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
 BREAK_SEC: float = SEASONS["BREAK_SEC"]
@@ -29,12 +31,15 @@ class Chronicle:
         self.mayors: List[Dict[str, str]] = []
         self.laws: Dict[str, int] = {}
         self.gods: Dict[str, Dict[str, Any]] = {}
+        self.helped: Dict[str, int] = {}  # кто скольким помог
 
     def begin(self, agents: Dict[str, Record]) -> None:
         self.started = {agent_id: dict(agent["state"]) for agent_id, agent in agents.items()}
 
     def note(self, record: Record) -> None:
         self.victims += len(record.get("victims", ()))
+        if "care" in record:
+            self.helped[record["helper_id"]] = self.helped.get(record["helper_id"], 0) + 1
         if "post" in record:
             self.scandals += record["type"] == "ScandalEvent"
             self.resignations += record["type"] == "ResignationEvent"
@@ -53,7 +58,7 @@ class Chronicle:
 
     def read(self, post: Record, touched: int) -> None:
         if post["purpose"] != "ad":  # радость рекламы ничего не говорит о настроении города
-            self.touched[post["sentiment"]] += touched
+            self.touched[side(post["sentiment"])] += touched
         if post["god"] and post["god"]["id"] in self.gods:
             self.gods[post["god"]["id"]]["touched"] += touched
 
@@ -89,6 +94,7 @@ class Chronicle:
         # Ответы и речи не в счёт: запоминается то, что человек сказал от себя
         said = [p for p in posts if p["author_id"] and not p["parent"] and not p["purpose"]]
         loudest = max(said, key=lambda p: (p["touched"], p["read"]), default=None)
+        kindest = max(self.helped, key=self.helped.get, default=None)
         return {
             "karma": self.karma(agents, now),
             "residents": len(agents),
@@ -102,6 +108,8 @@ class Chronicle:
             "laws": dict(sorted(self.laws.items(), key=lambda law: -law[1])),
             "richest": champion("financial_capability"),
             "famous": champion("social_status"),
+            "kindest": {"name": agents[kindest]["name"], "profession": agents[kindest]["profession"],
+                        "count": self.helped[kindest]} if kindest else None,
             "loudest": {"name": agents[loudest["author_id"]]["name"], "text": loudest["text"],
                         "touched": loudest["touched"]} if loudest and loudest["touched"] else None,
             "gods": sorted(self.gods.values(), key=lambda g: (-g["touched"], -g["acts"])),

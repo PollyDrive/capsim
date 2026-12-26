@@ -20,6 +20,7 @@ INCOME_COEFFICIENTS:
   Artisan: 0.8
   Marketer: 1.1
   Athlete: 0.8
+  Journalist: 1.0
   Fraudster: 0.0
 
 # Обязательные ежедневные расходы по профессиям
@@ -40,6 +41,7 @@ DAILY_EXPENSES:
   Artisan: 1.4
   Marketer: 2.0
   Athlete: 1.6
+  Journalist: 1.7
   Fraudster: 1.5
 
 # Базовые траты энергии за действия (АДДИТИВНО к существующим эффектам)
@@ -106,6 +108,7 @@ MAX_TIME_BUDGET:
   Artisan: 3.0
   Marketer: 3.0
   Athlete: 3.0
+  Journalist: 4.0
   Fraudster: 4.0
 
 # Балансировочные параметры

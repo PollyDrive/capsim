@@ -126,6 +126,7 @@ def test_unfit_save_starts_a_new_world(tmp_path):
 def test_stamp_notices_new_fields_only():
     assert save.shape() == save.shape()
     assert save.shape() != save.shape(extra=(World._reset,))
+    assert save.shape(names=["home0"]) != save.shape(names=["home0", "home1"])
 
 
 def test_journal_continues_from_the_mark(tmp_path):

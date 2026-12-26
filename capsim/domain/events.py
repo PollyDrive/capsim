@@ -14,8 +14,9 @@ import sys
 import random
 
 from ..common.mechanics import MECHANICS
-from .feed import missed, notices, show
+from .feed import missed, notices, reading_cost, show
 from . import schedule
+from .trend import side
 
 if TYPE_CHECKING:
     from .person import Person
@@ -109,8 +110,19 @@ class PublishPostAction(BaseEvent):
         self.tone = tone  # повод, который сдвигает тон: 0.4 = +40 п.п. к вдохновляющему
         self.boost = 0.0  # прибавка к виральности
         self.ad: Optional[str] = None  # лавка, которую рекламирует пост
+        self.because: Optional[UUID] = None  # пост, который подсказал тему
         self.created_trend: Optional["Trend"] = None  # заполняется, если пост вышел
         
+    def _spark(self, engine: "SimulationEngine", trend: "Trend") -> float:
+        """Насколько пост заразит своей темой: подхваченный слабее исходного, свой изредка попадает в точку."""
+        spec = MECHANICS["TRENDS"]
+        source = engine.active_trends.get(str(trend.parent_trend_id or self.because))
+        if source:
+            return max(spec["spark"], source.spark * spec["passed"])
+        shade = MECHANICS["SHADES"].get(trend.sentiment, {}).get("hit", 1.0)
+        hit = spec["hit"] * shade * (trend.base_virality_score / 3.0) ** 2
+        return 1.0 if random.random() < hit else spec["spark"]
+
     def process(self, engine: "SimulationEngine") -> None:
         """
         Обрабатывает публикацию поста.
@@ -194,6 +206,7 @@ class PublishPostAction(BaseEvent):
         agent.apply_effects({"social_status": -MECHANICS["ATTENTION_COST"][coverage]})
         if agent.on_mind == self.topic.upper():
             agent.on_mind = None
+        agent.vent(self.topic.upper())
             
         # Ответом считается только пост, написанный после прочтения чужого.
         # Совпадение темы само по себе веткой не является.
@@ -214,7 +227,13 @@ class PublishPostAction(BaseEvent):
             sentiment=sentiment
         )
         new_trend.speech, new_trend.purpose, new_trend.ad = self.speech, self.purpose, self.ad
+        # Обмануть можно только своим постом: в ответах и речах мошенник пишет как все
+        if agent.profession in MECHANICS["FRAUD"]["professions"] and not parent_trend_id and not self.purpose:
+            new_trend.purpose = "scam"
+            new_trend.sentiment = side(sentiment)  # приманка обещает или пугает
         
+        new_trend.spark = self._spark(engine, new_trend)
+        new_trend.reply_boost = MECHANICS["SHADES"].get(new_trend.sentiment, {}).get("replies", 1.0)
         new_trend.posted_at = self.timestamp
         if parent and parent.originator_id != self.agent_id:
             new_trend.answers_to = parent.originator_id
@@ -518,6 +537,8 @@ class PurchaseAction(BaseEvent):
         }
         if "social_status" in effects:
             purchase_effects["social_status"] = effects["social_status"]
+        for name, bonus in offer.good.get("effects", {}).items():
+            purchase_effects[name] = purchase_effects.get(name, 0.0) + bonus
         
         # Применяем эффекты к агенту
         agent.apply_effects(purchase_effects)
@@ -822,6 +843,8 @@ class TrendInfluenceEvent(BaseEvent):
         """Return attribute deltas based on sentiment matrix from tech_v1.9 with professional differentiation."""
         
         agent_profession = agent.profession
+        strength = MECHANICS["SHADES"].get(sentiment, {}).get("energy", 1.0)
+        sentiment = side(sentiment)
 
         # Профессиональные множители для trend_receptivity (увеличены для более активных изменений)
         profession_multipliers = {
@@ -886,6 +909,7 @@ class TrendInfluenceEvent(BaseEvent):
             energy_delta = 0.02 if aligned else 0.015
         else:  # Negative
             energy_delta = -0.015 if aligned else -0.01
+        energy_delta *= strength
 
         # Логирование изменений trend_receptivity для отслеживания
         if receptivity_delta != 0.0:
@@ -913,7 +937,7 @@ class TrendInfluenceEvent(BaseEvent):
         if reader.profession in spec["professions"] or reader.trend_receptivity < spec["gullible_from"]:
             return
         loss = float(reader.financial_capability) * spec["share"]
-        if loss <= 0 or random.random() >= spec["chance"] * luck:
+        if loss <= 0 or random.random() >= spec["chance"] * luck * (1 - MECHANICS["CARE"]["Teacher"]["protects"] * reader.wary):
             return
         self.victims[reader.id] = loss
         changes["financial_capability"] = -loss
@@ -949,7 +973,7 @@ class TrendInfluenceEvent(BaseEvent):
         )
 
         reach_multiplier = math.log(total_reach + 1, 10)  # log base 10
-        sentiment_multiplier = 1.0 if trend.sentiment == "Positive" else -1.0
+        sentiment_multiplier = 1.0 if side(trend.sentiment) == "Positive" else -1.0
 
         post_effect_delta = (total_energy_change * reach_multiplier * sentiment_multiplier) / 50
         # Clamp to [-1.0, 1.0]
@@ -1011,9 +1035,8 @@ class TrendInfluenceEvent(BaseEvent):
         likeliness_to_respond = MECHANICS["FEED"]["reply_chance"] * trend.reply_boost
 
         author = engine.find_agent(trend.originator_id) if trend.originator_id else None
-        author_job = author.profession if author else None
         wish = self._temptation(trend, engine)
-        is_fraud = author_job in MECHANICS["FRAUD"]["professions"]
+        is_fraud = author is not None and trend.purpose == "scam"
         
         for agent in potential_audience:
             # Проверяем, может ли агент вообще увидеть этот тренд
@@ -1042,19 +1065,22 @@ class TrendInfluenceEvent(BaseEvent):
 
                 # Рассчитываем дельты по новой матрице с учетом профессии
                 attribute_changes = self._calculate_reader_effects(trend.sentiment, aligned, agent)
-                attribute_changes["time_budget"] = -MECHANICS["FEED"]["read_cost"]
+                attribute_changes["time_budget"] = -reading_cost(agent, trend)
                 if trend.ad:
                     attribute_changes.update(trend_receptivity=MECHANICS["ADVERTISING"]["tires"], energy_level=0.0)
                     if wish:
                         agent.absorb_ad(wish, aligned)
                 else:
-                    agent.absorb_post(trend.topic, trend.sentiment, aligned, trend.trend_id)
+                    agent.absorb_post(trend.topic, trend.sentiment, aligned, trend.trend_id,
+                                       spark=trend.spark)
                 engine.hall.heard(agent, trend)
+                engine.press.heard(agent, trend)
                 if is_fraud:
                     self._try_to_deceive(agent, attribute_changes, engine.fraud_factor())
                     if agent.id in self.victims:
                         agent.cheated = 1.0
                         engine.hall.victims_today += 1
+                        engine.press.victims.append((self.timestamp, self.victims[agent.id]))
                         agent.unfollow(author.id)
 
                 logger.debug(json.dumps({

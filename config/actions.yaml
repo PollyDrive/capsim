@@ -64,4 +64,5 @@ SHOP_WEIGHTS:
   Artisan: 0.80
   Marketer: 1.10
   Athlete: 0.90
+  Journalist: 0.95
   Fraudster: 1.20

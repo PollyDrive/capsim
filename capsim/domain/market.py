@@ -154,6 +154,16 @@ class Market:
         for item, share in MARKET["BASKET"].items() if expenses > 0 else ():
             self.sell(self._choose_shop(buyer, item), expenses * share, count=0)
 
+    # --- итоги дня
+
+    def sales_today(self) -> int:
+        return sum(shop.sales_today for shop in self.shops.values())
+
+    def best_today(self) -> Optional[Shop]:
+        """Лавка, где сегодня покупали чаще всего."""
+        best = max(self.shops.values(), key=lambda shop: shop.sales_today)
+        return best if best.sales_today else None
+
     # --- зарплаты
 
     def employer(self, person: "Person") -> Optional[Shop]:

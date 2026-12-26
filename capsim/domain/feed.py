@@ -81,6 +81,13 @@ def leisure(reader: "Person", timestamp: float) -> float:
     return min(1.0, float(reader.time_budget) / due) if due else 0.0
 
 
+def reading_cost(reader: "Person", trend: Trend) -> float:
+    """Сколько свободного времени забирает пост. Тревожный не отпускает дольше, если читателя не успокоил наставник."""
+    spec = MECHANICS["FEED"]
+    worry = spec["worry"] * (1 - reader.calm) if trend.sentiment == "Negative" else 0.0
+    return spec["read_cost"] + worry
+
+
 def notices(reader: "Person", trend: Trend, timestamp: float) -> bool:
     """Остановится ли человек на посте или пролистает его."""
     spec = MECHANICS["FEED"]

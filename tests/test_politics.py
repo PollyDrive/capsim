@@ -22,6 +22,11 @@ def fixed_seed():
     random.seed(11)
 
 
+@pytest.fixture(autouse=True)
+def everyone_votes(monkeypatch):
+    monkeypatch.setitem(POLITICS["APOLITICAL"], "share", 0.0)
+
+
 def town(size=20, treasury=20.0, **changes):
     engine = world(*(person(first_name=f"Имя{i}", last_name="Я", **changes) for i in range(size)))
     engine.hall.treasury = treasury
@@ -245,6 +250,38 @@ def test_empty_treasury_makes_the_city_dirty():
     assert "politics-dirty" in engine.conditions
 
 
+# --- аполитичные
+
+def test_apolitical_never_vote_sign_or_run(monkeypatch):
+    engine = town(20, energy_level=4.0)
+    monkeypatch.setitem(POLITICS["APOLITICAL"], "share", 0.5)
+    idle = {p.id for p in engine.agents if politics.indifference(p)}
+    assert 0 < len(idle) < 20 and idle == {p.id for p in engine.agents if politics.indifference(p)}
+
+    for _ in range(10):
+        assert not idle & set(politics.pick_candidates(engine))
+    voters = [p for p in engine.agents if p.id not in idle]
+    engine.hall.campaign = Campaign({voters[0].id: "care"}, 720.0)
+    monkeypatch.setitem(POLITICS["ELECTION"], "turnout", 1.0)
+    ElectionEvent(720.0).process(engine)
+    assert engine.hall.last_vote["count"] == {voters[0].id: len(voters)}
+
+    monkeypatch.setitem(POLITICS["PETITION"], "sign", 1.0)
+    PetitionEvent(800.0, "payout").process(engine)
+    petition = engine.hall.petition
+    assert petition and petition.author not in idle
+
+
+def test_politicians_and_candidates_always_vote(monkeypatch):
+    monkeypatch.setitem(POLITICS["APOLITICAL"], "share", 1.0)
+    engine = town(3)
+    assert politics.indifference(person("Politician")) is None
+    runner, other, _ = engine.agents
+    engine.hall.campaign = Campaign({runner.id: "care"}, 720.0)
+    assert engine.hall.abstains(runner) is None and engine.hall.abstains(other)
+    assert engine.hall.poll(engine) == {runner.id: 1.0}
+
+
 # --- целый мир
 
 @pytest.mark.asyncio
@@ -264,7 +301,8 @@ async def test_a_whole_world_has_politics():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("size", [1, 2, 3])
-async def test_tiny_worlds_survive(size):
+async def test_tiny_worlds_survive(size, monkeypatch):
+    monkeypatch.setitem(POLITICS["APOLITICAL"], "share", 0.7)
     engine = SimulationEngine(InMemoryRepository())
     await engine.initialize(size, 5, engine.db_repo.config)
     await engine.run_simulation()

@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, TYPE_CHECKING
 import yaml
 
 from ..common.mechanics import MECHANICS
+from .trend import side
 from .events import BaseEvent, EventPriority, PublishPostAction
 from .world_events import CATALOG, CityNewsEvent, Condition, LawEvent
 
@@ -52,7 +53,7 @@ def next_time(now: float, hour: float) -> float:
 
 def views(person: "Person") -> Dict[str, float]:
     """
-    Насколько человеку близок каждый лагерь, в сумме 1.
+    Насколько человеку близка каждая партия, в сумме 1.
 
     Взгляды идут за жизнью: обедневший хочет помощи, обманутый порядка, успешный свободы.
     """
@@ -81,6 +82,14 @@ def likes(person: "Person", law: str) -> float:
     return sum(share * CAMPS[code]["laws"][law] for code, share in views(person).items()) - 1.0
 
 
+def indifference(person: "Person") -> Optional[str]:
+    """Почему человек никогда не голосует, или None. Решено раз и навсегда, поэтому нигде не хранится."""
+    spec, luck = POLITICS["APOLITICAL"], random.Random(f"apolitical|{person.id}")
+    if person.profession in spec["except"] or luck.random() >= spec["share"]:
+        return None
+    return luck.choice(spec["reasons"])
+
+
 # --- состояние -------------------------------------------------------------
 
 @dataclass
@@ -94,7 +103,7 @@ class Mayor:
 
 @dataclass
 class Campaign:
-    candidates: Dict["UUID", str]  # кто и от какого лагеря
+    candidates: Dict["UUID", str]  # кто и от какой партии
     vote_at: float
 
 
@@ -168,12 +177,12 @@ class CityHall:
     def heard(self, reader: "Person", trend: "Trend") -> None:
         """Человек прочитал пост политика."""
         author = trend.originator_id
-        self.changed |= bool(trend.purpose and not trend.ad)
+        self.changed |= bool(trend.purpose and trend.purpose not in ("ad", "scam", "report"))
         if trend.purpose == "critic" and self.mayor:
             weight = views(reader)[self.camp_of(author) or main_camp(reader)] * 2
             reader.trust = _clamp(reader.trust - POLITICS["TRUST"]["critic"] * weight, -1.0, 1.0)
         elif trend.purpose == "petition" and self.petition and self.petition.author == author:
-            if likes(reader, self.petition.law) > 0 and random.random() < POLITICS["PETITION"]["sign"]:
+            if not self.abstains(reader) and likes(reader, self.petition.law) > 0 and random.random() < POLITICS["PETITION"]["sign"]:
                 self.petition.signed.add(reader.id)
         elif self.campaign and author in self.campaign.candidates:
             gain = 0.3 if trend.purpose == "campaign" else 0.05
@@ -190,6 +199,10 @@ class CityHall:
         return None
 
     # --- голосование
+
+    def abstains(self, person: "Person") -> Optional[str]:
+        """Почему человек не голосует. Тот, кто сам пошёл во власть, голосует всегда."""
+        return None if self.camp_of(person.id) else indifference(person)
 
     def appeal(self, voter: "Person", candidate: "Person", camp: str) -> float:
         """Насколько избирателю нравится кандидат."""
@@ -215,7 +228,7 @@ class CityHall:
 
     def poll(self, engine: "SimulationEngine") -> Dict["UUID", float]:
         """Кто за кого проголосовал бы прямо сейчас."""
-        votes = [self.choice(p, engine) for p in engine.agents]
+        votes = [self.choice(p, engine) for p in engine.agents if not self.abstains(p)]
         return {who: votes.count(who) / len(votes) for who in self.campaign.candidates}
 
     # --- для журнала и страницы
@@ -266,7 +279,7 @@ def signals(engine: "SimulationEngine") -> Dict[str, float]:
     now, people = engine.current_time, max(1, len(engine.agents))
     fresh = [t for t in engine.active_trends.values()
              if t.originator_id and not t.purpose and t.posted_at is not None and now - t.posted_at < DAY]
-    worried = [t.topic.upper() for t in fresh if t.sentiment == "Negative"]
+    worried = [t.topic.upper() for t in fresh if side(t.sentiment) == "Negative"]
     worry = lambda topic: worried.count(topic) / max(1, len(fresh))
     return {
         "poor": sum(float(p.financial_capability) < BROKE for p in engine.agents) / people,
@@ -373,6 +386,7 @@ class CampaignEvent(HallNewsEvent):
     """Объявлены кандидаты."""
 
     title = "Выборы"
+    code = "campaign"
 
     def process(self, engine: "SimulationEngine") -> None:
         hall, spec = engine.hall, POLITICS["ELECTION"]
@@ -396,7 +410,7 @@ class CampaignEvent(HallNewsEvent):
 
 
 def pick_candidates(engine: "SimulationEngine") -> Dict["UUID", str]:
-    """Самые заметные и честолюбивые, по возможности от разных лагерей. Мэр идёт на новый срок сам."""
+    """Самые заметные и честолюбивые, по возможности от разных партий. Мэр идёт на новый срок сам."""
     followers: Dict[Any, int] = {}
     for person in engine.agents:
         for author in person.circle:
@@ -409,6 +423,7 @@ def pick_candidates(engine: "SimulationEngine") -> Dict["UUID", str]:
 
     # Уснувший до самого вечера не сможет ни выступить, ни победить
     awake = [p for p in engine.agents if p.awake(engine.current_time)] or engine.agents
+    awake = [p for p in awake if not engine.hall.abstains(p)] or awake
     ranked = sorted(awake, key=drive, reverse=True)
     chosen: Dict["UUID", str] = {}
     mayor = engine.hall.mayor
@@ -429,13 +444,15 @@ class ElectionEvent(HallNewsEvent):
     """Подсчёт голосов."""
 
     title = "Выборы"
+    code = "elected"
 
     def process(self, engine: "SimulationEngine") -> None:
         hall, spec = engine.hall, POLITICS["ELECTION"]
         if not hall.campaign:
             return
         votes = {p.id: hall.choice(p, engine, spec["weights"]["luck"]) for p in engine.agents
-                 if p.id in hall.campaign.candidates or random.random() < spec["turnout"]}
+                 if p.id in hall.campaign.candidates
+                 or not hall.abstains(p) and random.random() < spec["turnout"]}
         count = {who: list(votes.values()).count(who) for who in hall.campaign.candidates}
         # При равенстве решает жребий
         order = sorted(count, key=lambda who: (count[who], random.random()), reverse=True)
@@ -455,7 +472,7 @@ class ElectionEvent(HallNewsEvent):
 
         name, share = full_name(engine.find_agent(winner)), round(100 * count[winner] / len(votes))
         self.text = (f"Голоса подсчитаны. {name} остаётся мэром: {share}% голосов." if again
-                     else f"Голоса подсчитаны. Новый мэр: {name}, {share}% голосов. Лагерь «{CAMPS[hall.mayor.camp]['title']}».")
+                     else f"Голоса подсчитаны. Новый мэр: {name}, {share}% голосов. Партия «{CAMPS[hall.mayor.camp]['title']}».")
         if hall.opposition:
             self.text += f" На втором месте {full_name(engine.find_agent(hall.opposition))}."
         super().process(engine)
@@ -485,7 +502,7 @@ class SpeechEvent(PublishPostAction):
         self.speech, self.purpose, self.sentiment = speech, purpose, sentiment
 
     def process(self, engine: "SimulationEngine") -> None:
-        if self.sentiment == "Negative" and any(c.only_positive for c in engine.active_conditions()):
+        if side(self.sentiment) == "Negative" and any(c.only_positive for c in engine.active_conditions()):
             return  # критика под запретом
         author = engine.find_agent(self.agent_id)
         if author:
@@ -566,7 +583,7 @@ class CouncilEvent(BaseEvent):
         camp = hall.camp_of(hall.opposition) if hall.opposition else None
         if camp and not hall.campaign:
             _plan(engine, SpeechEvent(hall.opposition, CAMPS[camp]["topic"], self.timestamp + random.uniform(120, 540),
-                                      random.choice(CAMPS[camp]["critic"]), "critic", "Negative"))
+                                      random.choice(CAMPS[camp]["critic"]), "critic", "Angry"))
 
 
 class PetitionEvent(SpeechEvent):
@@ -580,7 +597,7 @@ class PetitionEvent(SpeechEvent):
 
     def process(self, engine: "SimulationEngine") -> None:
         hall = engine.hall
-        fans = [p for p in engine.agents if likes(p, self.law) > 0 and p.awake(self.timestamp)
+        fans = [p for p in engine.agents if likes(p, self.law) > 0 and p.awake(self.timestamp) and not hall.abstains(p)
                 and not hall.is_mayor(p.id) and p.energy_level >= 0.3 and p.time_budget >= 0.5]
         if hall.petition or not fans:
             return
@@ -598,6 +615,7 @@ class ReferendumEvent(HallNewsEvent):
     """Вечером решают судьбу петиции: хватило ли подписей и что скажет город."""
 
     title = "Голосование"
+    code = "referendum"
 
     def __init__(self, timestamp: float, law: str):
         super().__init__(timestamp, "", CATALOG["LAWS"][law]["topic"])
@@ -612,7 +630,7 @@ class ReferendumEvent(HallNewsEvent):
             self.text = f"Петиция «{title}» не набрала подписей: {signed} из {need}."
         else:
             votes = [likes(p, self.law) + random.gauss(0.0, 0.1) > 0 for p in engine.agents
-                     if random.random() < POLITICS["ELECTION"]["turnout"]]
+                     if not hall.abstains(p) and random.random() < POLITICS["ELECTION"]["turnout"]]
             share = sum(votes) / max(1, len(votes))
             if share > 0.5:
                 self.text = f"Город проголосовал за закон «{title}»: {round(100 * share)}% за. Мэрию не спросили."
@@ -627,9 +645,10 @@ class ScandalEvent(HallNewsEvent):
     """Вскрылось, что мэр брал из казны."""
 
     title = "Скандал"
+    code = "scandal"
 
     def __init__(self, timestamp: float, mayor: "UUID"):
-        super().__init__(timestamp, "", "CONSPIRACY", "Negative")
+        super().__init__(timestamp, "", "CONSPIRACY", "Angry")
         self.mayor = mayor
 
     def process(self, engine: "SimulationEngine") -> None:
@@ -650,6 +669,7 @@ class ResignationEvent(HallNewsEvent):
     """Жители отправляют мэра в отставку."""
 
     title = "Отставка"
+    code = "resign"
 
     def __init__(self, timestamp: float):
         super().__init__(timestamp, "", "CONSPIRACY", "Negative")
