@@ -15,6 +15,7 @@ import time
 from datetime import datetime, timedelta
 from dataclasses import dataclass, field
 
+from ..domain.feed import form_circles
 from ..domain.person import Person
 from ..common.mechanics import MECHANICS, headcount
 from ..domain.trend import Trend
@@ -429,6 +430,8 @@ class SimulationEngine:
 
             self.agents = converted
         
+        form_circles(self.agents)
+
         # Загрузить начальные тренды (если есть)
         existing_trends = await self.db_repo.get_active_trends(self.simulation_id)
         for trend in existing_trends:

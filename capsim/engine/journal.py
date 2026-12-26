@@ -62,6 +62,7 @@ class Journal:
                     "born": a.date_of_birth.isoformat() if a.date_of_birth else None,
                     "profession": a.profession,
                     "interests": a.interests,
+                    "circle": [str(friend) for friend in a.circle],
                     "state": dict(zip(TRACKED_ATTRIBUTES, state[a.id])),
                 }
                 for a in agents

@@ -2,7 +2,7 @@
 Person - класс агента симуляции с атрибутами и поведением.
 """
 
-from typing import ClassVar, Dict, Optional, TYPE_CHECKING
+from typing import ClassVar, Dict, List, Optional, TYPE_CHECKING
 from uuid import UUID, uuid4
 from datetime import datetime, date
 from dataclasses import dataclass, field
@@ -47,6 +47,7 @@ class Person:
     time_budget: float = 2.5  # Унифицировано с DB: дефолт 2.5, NUMERIC(2,1)
     exposure_history: Dict[str, datetime] = field(default_factory=dict)
     interests: Dict[str, float] = field(default_factory=dict)
+    circle: List[UUID] = field(default_factory=list)  # чьи посты человек видит чаще, от давних к недавним
     
     # v1.8: Action tracking and cooldowns
     purchases_today: int = 0  # Daily purchase counter
@@ -66,6 +67,9 @@ class Person:
     baseline_finance: Optional[float] = None
     # Привычный статус: к нему медленно возвращает время
     baseline_status: Optional[float] = None
+
+    # Сколько свободного времени бывает за день: по нему человек решает, есть ли время листать ленту
+    day_time: Optional[float] = None
 
     # Что у человека на душе (config/mechanics.yaml)
     feed_mood: float = 0.0  # -1 начитался тревожного, 1 вдохновляющего
@@ -103,6 +107,8 @@ class Person:
             self.baseline_finance = float(self.financial_capability or 0.0)
         if self.baseline_status is None:
             self.baseline_status = float(self.social_status or 0.0)
+        if self.day_time is None:
+            self.day_time = float(self.time_budget or 0.0)
 
     # Backward compatibility alias expected by old tests
     @property
@@ -205,6 +211,18 @@ class Person:
 
         if is_ad and positive:
             self.desire = min(1.0, self.desire + MECHANICS["ADVERTISING"]["desire"])
+
+    def follow(self, author_id: UUID) -> None:
+        """Автор попадает в круг; если места нет, забывается самый давний."""
+        if author_id == self.id:
+            return
+        self.unfollow(author_id)
+        self.circle.append(author_id)
+        del self.circle[:-MECHANICS["FEED"]["circle_max"]]
+
+    def unfollow(self, author_id: UUID) -> None:
+        if author_id in self.circle:
+            self.circle.remove(author_id)
 
     def calm_down(self) -> None:
         """Вдохновение и желание покупать со временем проходят."""

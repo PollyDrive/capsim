@@ -14,6 +14,7 @@ import sys
 import random
 
 from ..common.mechanics import MECHANICS
+from .feed import notices, show
 
 if TYPE_CHECKING:
     from .person import Person
@@ -189,6 +190,8 @@ class PublishPostAction(BaseEvent):
         
         parent = engine.active_trends.get(str(parent_trend_id)) if parent_trend_id else None
         sentiment = engine.choose_sentiment(self.topic, agent, parent, self.tone)
+        if parent and parent.originator_id:
+            agent.follow(parent.originator_id)  # на кого ответил, того и видишь чаще
         
         new_trend = Trend.create_from_action(
             topic=self.topic,
@@ -1064,10 +1067,10 @@ class TrendInfluenceEvent(BaseEvent):
             }, default=str))
             return
             
-        # 1. Определяем, кто из агентов "увидит" этот тренд
-        # Используем `coverage_level` для определения количества затронутых агентов
-        audience_size = int(len(engine.agents) * trend.get_coverage_factor())
-        potential_audience = random.sample(engine.agents, min(len(engine.agents), audience_size))
+        # 1. Алгоритм решает, кому показать пост, а человек, тратить ли на него время
+        potential_audience = [
+            agent for agent in show(engine.agents, trend) if notices(agent, trend, self.timestamp)
+        ]
         
         # Создаем простой контекст для передачи affinity_map  
         simple_context = type('SimpleContext', (), {
@@ -1079,8 +1082,8 @@ class TrendInfluenceEvent(BaseEvent):
         response_actions = []
         influenced_agents_count = 0
         
-        # ИСПРАВЛЕНИЕ: Радикально уменьшаем вероятность ответа, чтобы остановить лавину
-        likeliness_to_respond = 0.1 * self.reply_boost
+        # Лавину ответов сдерживает внимание: каждый прочитанный пост стоит времени
+        likeliness_to_respond = MECHANICS["FEED"]["reply_chance"] * self.reply_boost
 
         author = engine.find_agent(trend.originator_id) if trend.originator_id else None
         author_job = author.profession if author else None
@@ -1088,9 +1091,6 @@ class TrendInfluenceEvent(BaseEvent):
         is_fraud = author_job in MECHANICS["FRAUD"]["professions"]
         
         for agent in potential_audience:
-            if agent.id == trend.originator_id:
-                continue # Автор не влияет сам на себя
-
             # Проверяем, может ли агент вообще увидеть этот тренд
             # ИСПРАВЛЕНИЕ: Снижен порог trend_receptivity с 0.5 до 0.1 для большего участия
             logger.debug(json.dumps({
@@ -1117,9 +1117,12 @@ class TrendInfluenceEvent(BaseEvent):
 
                 # Рассчитываем дельты по новой матрице с учетом профессии
                 attribute_changes = self._calculate_reader_effects(trend.sentiment, aligned, agent)
+                attribute_changes["time_budget"] = -MECHANICS["FEED"]["read_cost"]
                 agent.absorb_post(trend.topic, trend.sentiment, aligned, is_ad)
                 if is_fraud:
                     self._try_to_deceive(agent, attribute_changes)
+                    if agent.id in self.victims:
+                        agent.unfollow(author.id)
 
                 logger.debug(json.dumps({
                     "event": "trend_receptivity_delta_calculated",

@@ -253,7 +253,7 @@ class EconomicBalanceManager:
         if self.config.night_recovery.get("time_full_restore", True):
             max_time = self.config.max_time_budget.get(person.profession, 3.0)
             old_time = person.time_budget or 0.0
-            person.time_budget = max_time
+            person.time_budget = person.day_time = max_time
             changes["time_budget"] = max_time - old_time
         
         # 2. Восстановление энергии
