@@ -163,9 +163,9 @@ async def test_publish_post_action(mock_db_repo):
     assert agent.last_post_ts == 10.0
     assert agent.actions_today == 1
     
-    # Энергия и время пока не изменились (эффекты будут через 5 минут)
-    assert agent.energy_level == initial_energy
-    assert agent.time_budget == initial_budget
+    # Пост стоит сил и времени сразу; статус придёт позже, от читателей
+    assert agent.energy_level < initial_energy
+    assert agent.time_budget == pytest.approx(initial_budget - 0.15)
     
     # v1.9: History records are created by TrendInfluenceEvent, not immediately
     # Just verify the trend was created

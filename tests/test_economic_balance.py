@@ -314,7 +314,7 @@ class TestEconomicBalanceIntegration:
         
         # Энергия должна уменьшиться
         assert agent.energy_level < 5.0
-        assert agent.energy_level == 5.0 - total_cost
+        assert agent.energy_level == pytest.approx(5.0 - total_cost)
         
         # Ночное восстановление
         initial_energy = agent.energy_level

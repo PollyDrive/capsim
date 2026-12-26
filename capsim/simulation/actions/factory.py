@@ -72,7 +72,7 @@ class PostAction(BaseAction):
         # Выбираем лучшую тему для поста
         best_topic = "ECONOMIC"  # Дефолт
         if hasattr(person, 'interests') and person.interests:
-            best_topic = max(person.interests.keys(), key=lambda t: person.interests[t]).upper()
+            best_topic = person.choose_topic(engine.affinity_map)
         
         # ИСПРАВЛЕНИЕ: Добавляем небольшую задержку для предотвращения зависания времени
         import random

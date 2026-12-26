@@ -1,0 +1,81 @@
+# Механики общества со схемы проекта: настроение, саморазвитие, покупки, внимание, мошенники.
+
+# Тон поста. Вероятность вдохновляющего поста = 0.5 + сдвиги ниже + погода, законы и новости.
+TONE:
+  energy: 0.15          # вымотанный пишет тревожнее: до -0.15
+  energy_center: 0.65   # обычная бодрость днём (-1 без сил, 1 полон сил), она настроения не меняет
+  money: 0.15           # беднее привычного: до -0.15; для темы ECONOMIC вдвое сильнее
+  money_center: -0.35   # обычная просадка денег к середине дня, она ещё не беда
+  feed: 0.15            # человек начитался хорошего или тревожного
+  feed_memory: 0.9      # сколько прежнего впечатления остаётся после очередного поста
+  reply: 0.12           # ответ подхватывает тон чужого поста
+
+# Вдохновляющая новость подталкивает к саморазвитию (0..1), тревожная отбивает охоту
+INSPIRATION:
+  aligned: 0.12         # новость попала в интересы
+  other: 0.04
+  negative: -0.05
+  fading: 0.95          # сколько остаётся через каждые 20 минут
+  weight: 2.0           # во сколько раз полное вдохновение усиливает тягу: 1 + weight
+
+# Виды саморазвития. Человек выбирает по интересу, вдохновившей теме и профессии.
+# topics  о чём потом хочется написать; effects прибавляются к общей цене SELF_DEV
+VIRTUES:
+  education: {interest: Knowledge, topics: [SCIENCE], effects: {social_status: 0.05}}
+  sport: {interest: Wellbeing, topics: [SPORT, HEALTH], effects: {energy_level: 0.3}}
+  spiritual: {interest: Spirituality, topics: [SPIRITUAL], effects: {energy_level: 0.15, trend_receptivity: -0.1}}
+  art: {interest: Creativity, topics: [CULTURE], effects: {energy_level: 0.1, trend_receptivity: 0.05}}
+VIRTUE_HABITS:          # во сколько раз профессия чаще выбирает своё
+  Athlete: {sport: 5.0}
+  Student: {education: 3.0}
+VIRTUE_INSPIRED: 2.5    # во сколько раз чаще выбирают то, о чём прочитали
+
+# Что именно покупают. topic: о чём потом хочется написать
+GOODS:
+  L1: [{item: продукты}, {item: одежда}]
+  L2: [{item: техника, topic: SCIENCE}, {item: билеты на самолёт, topic: CULTURE}]
+  L3: [{item: жильё, topic: ECONOMIC}, {item: машина, topic: ECONOMIC}]
+SHOW_OFF:               # крупной покупкой хочется поделиться
+  level: L3
+  chance: 0.6
+  tone: 0.4
+
+ON_MIND: 3.0            # во сколько раз чаще пишут о том, чем только что занимались
+
+# Реклама: вдохновляющие посты этих людей разжигают желание покупать (0..1)
+ADVERTISING:
+  professions: [Blogger, Businessman, Marketer]
+  desire: 0.06
+  weight: 1.5
+  fading: 0.95
+
+# Влияние тратится на внимание: сколько статуса стоит охват поста
+ATTENTION_COST: {Low: 0.0, Middle: 0.01, High: 0.03}
+
+# Мошенник выманивает деньги у доверчивых читателей
+FRAUD:
+  professions: [Fraudster]
+  gullible_from: 2.5    # восприимчивость, с которой человек верит
+  chance: 0.12
+  share: 0.15           # какую долю денег отдаёт жертва
+  receptivity: -0.4     # после обмана ленте верят меньше
+
+# Доли профессий среди новых жителей. Сумма не обязана быть равна 1.
+POPULATION:
+  Teacher: 0.08
+  ShopClerk: 0.18
+  Developer: 0.08
+  Unemployed: 0.09
+  Businessman: 0.11
+  Artist: 0.08
+  Worker: 0.15
+  Blogger: 0.10
+  SpiritualMentor: 0.05
+  Philosopher: 0.03
+  Politician: 0.01
+  Doctor: 0.04
+  Student: 0.08
+  Artisan: 0.05
+  Marketer: 0.04
+  Athlete: 0.04
+  Fraudster: 0.03

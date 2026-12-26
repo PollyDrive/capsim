@@ -16,6 +16,11 @@ INCOME_COEFFICIENTS:
   SpiritualMentor: 0.6
   Philosopher: 0.7
   Unemployed: 0.0
+  Student: 0.5
+  Artisan: 0.8
+  Marketer: 1.1
+  Athlete: 0.8
+  Fraudster: 0.0
 
 # Обязательные ежедневные расходы по профессиям
 DAILY_EXPENSES:
@@ -31,6 +36,11 @@ DAILY_EXPENSES:
   SpiritualMentor: 1.0
   Philosopher: 1.1
   Unemployed: 0.5
+  Student: 0.6
+  Artisan: 1.4
+  Marketer: 2.0
+  Athlete: 1.6
+  Fraudster: 1.5
 
 # Базовые траты энергии за действия (АДДИТИВНО к существующим эффектам)
 ENERGY_COSTS:
@@ -75,6 +85,7 @@ NIGHT_RECOVERY:
   energy_bonus: 1.2
   financial_bonus: 1.0
   time_full_restore: true
+  status_fading: 0.25  # какую долю отклонения от привычного статуса стирает ночь
   reset_daily_counters: true
   
   income_conditions:
@@ -95,6 +106,11 @@ MAX_TIME_BUDGET:
   SpiritualMentor: 4.0
   Philosopher: 4.0
   Unemployed: 5.0
+  Student: 4.0
+  Artisan: 3.0
+  Marketer: 3.0
+  Athlete: 3.0
+  Fraudster: 4.0
 
 # Настройки дневного/ночного цикла
 DAY_NIGHT_CYCLE:

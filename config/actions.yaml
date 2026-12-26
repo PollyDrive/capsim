@@ -41,6 +41,17 @@ NIGHT_RECOVERY:
   energy_bonus: 1.2
   financial_bonus: 1.0
 
+# Восстановление интереса к ленте: доля разрыва с личной нормой,
+# которую агент закрывает за каждые 20 минут симуляции
+RECEPTIVITY:
+  recovery_rate: 0.05
+
+# Темп дня: человек распределяет свободное время до ночи, а не тратит всё утром
+DAY_PACE:
+  time_reserve: 0.5          # с меньшим запасом времени пост не написать
+  average_action_time: 0.45  # средняя цена одного дела вместе с внезапными ответами
+  min_interval: 20           # минут между делами, не меньше
+
 SHOP_WEIGHTS:
   Businessman: 1.20
   Worker: 0.80
@@ -54,3 +65,8 @@ SHOP_WEIGHTS:
   SpiritualMentor: 0.80
   Philosopher: 0.75
   Unemployed: 0.60 
+  Student: 0.70
+  Artisan: 0.80
+  Marketer: 1.10
+  Athlete: 0.90
+  Fraudster: 1.20

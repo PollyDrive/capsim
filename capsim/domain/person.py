@@ -2,13 +2,15 @@
 Person - класс агента симуляции с атрибутами и поведением.
 """
 
-from typing import Dict, Optional, TYPE_CHECKING
+from typing import ClassVar, Dict, Optional, TYPE_CHECKING
 from uuid import UUID, uuid4
 from datetime import datetime, date
 from dataclasses import dataclass, field
 import random
 import os
 import math
+
+from ..common.mechanics import MECHANICS
 
 if TYPE_CHECKING:
     from ..engine.simulation_engine import SimulationContext
@@ -58,6 +60,50 @@ class Person:
     simulation_id: Optional[UUID] = None
     created_at: datetime = field(default_factory=datetime.utcnow)
     
+    # Восприимчивость, к которой агент возвращается, когда отдыхает от ленты
+    baseline_receptivity: Optional[float] = None
+    # Привычный достаток: от него считается доход и желание тратить
+    baseline_finance: Optional[float] = None
+    # Привычный статус: к нему медленно возвращает время
+    baseline_status: Optional[float] = None
+
+    # Что у человека на душе (config/mechanics.yaml)
+    feed_mood: float = 0.0  # -1 начитался тревожного, 1 вдохновляющего
+    inspiration: float = 0.0  # 0..1, тяга к саморазвитию
+    inspired_by: Optional[str] = None  # тема, которая вдохновила
+    desire: float = 0.0  # 0..1, желание покупать, разбуженное рекламой
+    on_mind: Optional[str] = None  # тема, о которой хочется написать
+
+    # Склонность профессий к темам; запасной вариант, если карты из БД нет.
+    # Синхронизировано с bootstrap.py:affinity_data
+    BASE_AFFINITIES: ClassVar[Dict[str, Dict[str, float]]] = {
+        "ShopClerk": {"Economic": 3, "Health": 2, "Spiritual": 2, "Conspiracy": 3, "Science": 1, "Culture": 2, "Sport": 2},
+        "Worker": {"Economic": 3, "Health": 3, "Spiritual": 2, "Conspiracy": 3, "Science": 1, "Culture": 2, "Sport": 3},
+        "Developer": {"Economic": 3, "Health": 2, "Spiritual": 1, "Conspiracy": 2, "Science": 5, "Culture": 3, "Sport": 2},
+        "Politician": {"Economic": 5, "Health": 4, "Spiritual": 2, "Conspiracy": 2, "Science": 3, "Culture": 3, "Sport": 2},
+        "Blogger": {"Economic": 4, "Health": 4, "Spiritual": 3, "Conspiracy": 4, "Science": 3, "Culture": 5, "Sport": 4},
+        "Businessman": {"Economic": 5, "Health": 3, "Spiritual": 2, "Conspiracy": 2, "Science": 3, "Culture": 3, "Sport": 3},
+        "Doctor": {"Economic": 3, "Health": 5, "Spiritual": 2, "Conspiracy": 1, "Science": 5, "Culture": 2, "Sport": 3},
+        "Teacher": {"Economic": 3, "Health": 4, "Spiritual": 3, "Conspiracy": 2, "Science": 4, "Culture": 4, "Sport": 3},
+        "Unemployed": {"Economic": 4, "Health": 3, "Spiritual": 3, "Conspiracy": 4, "Science": 2, "Culture": 3, "Sport": 3},
+        "Artist": {"Economic": 2, "Health": 2, "Spiritual": 4, "Conspiracy": 2, "Science": 2, "Culture": 5, "Sport": 2},
+        "SpiritualMentor": {"Economic": 2, "Health": 3, "Spiritual": 5, "Conspiracy": 3, "Science": 2, "Culture": 3, "Sport": 2},
+        "Philosopher": {"Economic": 3, "Health": 3, "Spiritual": 5, "Conspiracy": 3, "Science": 4, "Culture": 4, "Sport": 1},
+        "Student": {"Economic": 2, "Health": 3, "Spiritual": 2, "Conspiracy": 3, "Science": 5, "Culture": 4, "Sport": 4},
+        "Artisan": {"Economic": 4, "Health": 2, "Spiritual": 3, "Conspiracy": 2, "Science": 2, "Culture": 5, "Sport": 2},
+        "Marketer": {"Economic": 5, "Health": 3, "Spiritual": 1, "Conspiracy": 2, "Science": 3, "Culture": 4, "Sport": 3},
+        "Athlete": {"Economic": 2, "Health": 5, "Spiritual": 2, "Conspiracy": 1, "Science": 2, "Culture": 2, "Sport": 5},
+        "Fraudster": {"Economic": 4, "Health": 3, "Spiritual": 3, "Conspiracy": 5, "Science": 1, "Culture": 1, "Sport": 1},
+    }
+
+    def __post_init__(self) -> None:
+        if self.baseline_receptivity is None:
+            self.baseline_receptivity = float(self.trend_receptivity or 0.0)
+        if self.baseline_finance is None:
+            self.baseline_finance = float(self.financial_capability or 0.0)
+        if self.baseline_status is None:
+            self.baseline_status = float(self.social_status or 0.0)
+
     # Backward compatibility alias expected by old tests
     @property
     def person_id(self) -> UUID:  # noqa: D401
@@ -110,14 +156,75 @@ class Person:
                 
         return None
         
+    def choose_topic(self, affinity_map: Optional[Dict[str, Dict[str, float]]] = None) -> str:
+        """
+        Выбирает тему поста: чем сильнее интерес и склонность профессии, тем вероятнее.
+
+        Returns:
+            Код темы из topic_mapping (ECONOMIC, HEALTH, ...)
+        """
+        from capsim.common.topic_mapping import interest_category_to_topics, lookup_by_topic
+
+        profession_affinity = (affinity_map or {}).get(self.profession) or self.BASE_AFFINITIES.get(self.profession, {})
+        weights: Dict[str, float] = {}
+        for category, interest in self.interests.items():
+            for topic in interest_category_to_topics(category):
+                # Куб усиливает главный интерес, но оставляет шанс остальным темам
+                weights[topic] = max(interest, 0.0) ** 3 * lookup_by_topic(profession_affinity, topic, 2.5)
+
+        if not any(weights.values()):
+            return "ECONOMIC"
+        if self.on_mind in weights:
+            weights[self.on_mind] *= MECHANICS["ON_MIND"]
+        return random.choices(list(weights), weights=list(weights.values()))[0]
+
+    def tone_shift(self, topic: str) -> float:
+        """Насколько состояние человека склоняет его к вдохновляющему (+) или тревожному (-) посту."""
+        tone = MECHANICS["TONE"]
+        energy = max(-1.0, (float(self.energy_level) - 2.5) / 2.5 - tone["energy_center"])
+        usual = max(float(self.baseline_finance or 0.0), 0.5)
+        money = (float(self.financial_capability) - usual) / usual - tone["money_center"]
+        money_weight = tone["money"] * (2 if topic.upper() == "ECONOMIC" else 1)
+        return (
+            tone["energy"] * energy
+            + money_weight * max(-1.0, min(1.0, money))
+            + tone["feed"] * self.feed_mood
+        )
+
+    def absorb_post(self, topic: str, sentiment: str, aligned: bool, is_ad: bool) -> None:
+        """Чужой пост оставляет след: настроение, вдохновение и желание покупать."""
+        positive = sentiment == "Positive"
+        memory = MECHANICS["TONE"]["feed_memory"]
+        self.feed_mood = self.feed_mood * memory + (1 - memory) * (1 if positive else -1)
+
+        spec = MECHANICS["INSPIRATION"]
+        push = spec["negative"] if not positive else spec["aligned"] if aligned else spec["other"]
+        self.inspiration = max(0.0, min(1.0, self.inspiration + push))
+        if positive and aligned:
+            self.inspired_by = topic.upper()
+
+        if is_ad and positive:
+            self.desire = min(1.0, self.desire + MECHANICS["ADVERTISING"]["desire"])
+
+    def calm_down(self) -> None:
+        """Вдохновение и желание покупать со временем проходят."""
+        self.inspiration *= MECHANICS["INSPIRATION"]["fading"]
+        self.desire *= MECHANICS["ADVERTISING"]["fading"]
+
+    def choose_virtue(self) -> str:
+        """Выбирает вид саморазвития: education, sport, spiritual или art."""
+        habits = MECHANICS["VIRTUE_HABITS"].get(self.profession, {})
+        weights = {
+            name: max(self.interests.get(spec["interest"], 2.5), 0.1) ** 2
+            * habits.get(name, 1.0)
+            * (MECHANICS["VIRTUE_INSPIRED"] if self.inspired_by in spec["topics"] else 1.0)
+            for name, spec in MECHANICS["VIRTUES"].items()
+        }
+        return random.choices(list(weights), weights=list(weights.values()))[0]
+
     def _select_best_topic(self, context: "SimulationContext") -> Optional[str]:
-        """Выбирает лучшую тему для поста на основе интересов."""
-        if not self.interests:
-            return "ECONOMIC"  # Дефолтная тема
-            
-        # Находим тему с наивысшим интересом
-        best_topic = max(self.interests.keys(), key=lambda t: self.interests[t])
-        return best_topic.upper()
+        """Выбирает тему для поста на основе интересов."""
+        return self.choose_topic(getattr(context, "affinity_map", None))
         
     def update_state(self, changes: Dict[str, float]) -> None:
         """
@@ -141,9 +248,8 @@ class Person:
                     if math.isnan(new_value) or math.isinf(new_value):
                         new_value = current_value
                 elif attribute == "time_budget":
-                    # Унифицировано: float с округлением до 0.5
-                    raw_value = max(0.0, min(5.0, current_value + delta))
-                    new_value = float(round(raw_value * 2) / 2)  # Округление до 0.5, принудительно float
+                    # Без шага 0.5: иначе пост (-0.15) и покупка (-0.10) не тратят время вовсе
+                    new_value = round(max(0.0, min(5.0, current_value + delta)), 2)
                     # ИСПРАВЛЕНИЕ: Защита от NaN
                     if math.isnan(new_value) or math.isinf(new_value):
                         new_value = current_value
@@ -172,8 +278,8 @@ class Person:
             
         # Проверка времени суток согласно ТЗ v1.9 (ночной режим 00:00-08:00)
         if current_time is not None:
-            day_time = current_time % 1440  # минуты в дне
-            if 0 <= day_time < 480:  # 00:00 - 08:00 (8 часов = 480 минут)
+            from capsim.common.time_utils import is_work_hours
+            if not is_work_hours(current_time):  # 00:00 - 08:00 по часам мира
                 import random
                 return random.random() < 0.2 # 20% активности ночью
         
@@ -217,9 +323,8 @@ class Person:
                     if math.isnan(new_value) or math.isinf(new_value):
                         new_value = current_value
                 elif attribute == "time_budget":
-                    # Унифицировано: float с округлением до 0.5
-                    raw_value = max(0.0, min(5.0, current_value + delta))
-                    new_value = float(round(raw_value * 2) / 2)  # Округление до 0.5
+                    # Без шага 0.5: иначе пост (-0.15) и покупка (-0.10) не тратят время вовсе
+                    new_value = round(max(0.0, min(5.0, current_value + delta)), 2)
                     # ИСПРАВЛЕНИЕ: Защита от NaN
                     if math.isnan(new_value) or math.isinf(new_value):
                         new_value = current_value
@@ -231,6 +336,20 @@ class Person:
                     
                 setattr(self, attribute, new_value)
     
+    def minutes_to_next_action(self, minutes_left: float) -> float:
+        """
+        Сколько подождать до следующего дела, чтобы свободного времени хватило до ночи.
+
+        Args:
+            minutes_left: Минут до конца активного дня
+        """
+        from capsim.common.settings import action_config
+
+        pace = action_config.day_pace
+        spare = max(0.0, self.time_budget - pace["time_reserve"])
+        actions_left = max(1.0, spare / pace["average_action_time"])
+        return max(pace["min_interval"], minutes_left / actions_left * random.uniform(0.5, 1.5))
+
     def can_post(self, current_time: float) -> bool:
         """Проверяет возможность публикации поста (cooldown + ресурсы) согласно ТЗ v1.9."""
         from capsim.common.settings import action_config
@@ -314,36 +433,21 @@ class Person:
         Returns:
             Коэффициент склонности (1-5)
         """
+        from capsim.common.topic_mapping import lookup_by_topic
+
         # ПРИОРИТЕТ 1: Использовать данные из БД через контекст
         if context and hasattr(context, 'affinity_map') and context.affinity_map:
             profession_affinities = context.affinity_map.get(self.profession, {})
             if profession_affinities:
-                affinity_value = profession_affinities.get(topic, 2.5)
+                affinity_value = lookup_by_topic(profession_affinities, topic, 2.5)
                 # Логируем использование БД данных для отладки
                 import logging
                 logger = logging.getLogger(__name__)
                 logger.debug(f"Using DB affinity: {self.profession}-{topic} = {affinity_value}")
                 return affinity_value
         # ПРИОРИТЕТ 2: Fallback - hardcoded данные (синхронизированы с bootstrap.py)
-        # Используется только если БД недоступна или контекст не передан
-        # СИНХРОНИЗИРОВАНЫ с bootstrap.py:affinity_data для консистентности
-        base_affinities = {
-            "ShopClerk": {"Economic": 3, "Health": 2, "Spiritual": 2, "Conspiracy": 3, "Science": 1, "Culture": 2, "Sport": 2},
-            "Worker": {"Economic": 3, "Health": 3, "Spiritual": 2, "Conspiracy": 3, "Science": 1, "Culture": 2, "Sport": 3},
-            "Developer": {"Economic": 3, "Health": 2, "Spiritual": 1, "Conspiracy": 2, "Science": 5, "Culture": 3, "Sport": 2},
-            "Politician": {"Economic": 5, "Health": 4, "Spiritual": 2, "Conspiracy": 2, "Science": 3, "Culture": 3, "Sport": 2},
-            "Blogger": {"Economic": 4, "Health": 4, "Spiritual": 3, "Conspiracy": 4, "Science": 3, "Culture": 5, "Sport": 4},
-            "Businessman": {"Economic": 5, "Health": 3, "Spiritual": 2, "Conspiracy": 2, "Science": 3, "Culture": 3, "Sport": 3},
-            "Doctor": {"Economic": 3, "Health": 5, "Spiritual": 2, "Conspiracy": 1, "Science": 5, "Culture": 2, "Sport": 3},
-            "Teacher": {"Economic": 3, "Health": 4, "Spiritual": 3, "Conspiracy": 2, "Science": 4, "Culture": 4, "Sport": 3},
-            "Unemployed": {"Economic": 4, "Health": 3, "Spiritual": 3, "Conspiracy": 4, "Science": 2, "Culture": 3, "Sport": 3},
-            "Artist": {"Economic": 2, "Health": 2, "Spiritual": 4, "Conspiracy": 2, "Science": 2, "Culture": 5, "Sport": 2},
-            "SpiritualMentor": {"Economic": 2, "Health": 3, "Spiritual": 5, "Conspiracy": 3, "Science": 2, "Culture": 3, "Sport": 2},
-            "Philosopher": {"Economic": 3, "Health": 3, "Spiritual": 5, "Conspiracy": 3, "Science": 4, "Culture": 4, "Sport": 1}
-        }
-        
-        profession_affinities = base_affinities.get(self.profession, {})
-        fallback_value = profession_affinities.get(topic, 2.5)
+        profession_affinities = self.BASE_AFFINITIES.get(self.profession, {})
+        fallback_value = lookup_by_topic(profession_affinities, topic, 2.5)
         
         # Логируем использование fallback данных для отладки
         import logging
@@ -453,6 +557,26 @@ class Person:
             "Doctor": {
                 "Economics": (1.02, 1.62), "Wellbeing": (3.97, 4.57), "Spirituality": (1.37, 1.97),
                 "Knowledge": (2.01, 2.61), "Creativity": (1.58, 2.18), "Society": (2.45, 3.05)
+            },
+            "Student": {
+                "Economics": (0.90, 1.50), "Wellbeing": (1.80, 2.40), "Spirituality": (1.00, 1.60),
+                "Knowledge": (3.80, 4.40), "Creativity": (2.60, 3.20), "Society": (2.80, 3.40)
+            },
+            "Artisan": {
+                "Economics": (2.60, 3.20), "Wellbeing": (1.20, 1.80), "Spirituality": (1.80, 2.40),
+                "Knowledge": (1.50, 2.10), "Creativity": (3.80, 4.40), "Society": (1.20, 1.80)
+            },
+            "Marketer": {
+                "Economics": (3.60, 4.20), "Wellbeing": (1.20, 1.80), "Spirituality": (0.40, 1.00),
+                "Knowledge": (2.00, 2.60), "Creativity": (3.00, 3.60), "Society": (2.60, 3.20)
+            },
+            "Athlete": {
+                "Economics": (0.80, 1.40), "Wellbeing": (4.20, 4.80), "Spirituality": (0.90, 1.50),
+                "Knowledge": (1.00, 1.60), "Creativity": (0.90, 1.50), "Society": (3.20, 3.80)
+            },
+            "Fraudster": {
+                "Economics": (3.00, 3.60), "Wellbeing": (1.00, 1.60), "Spirituality": (1.50, 2.10),
+                "Knowledge": (0.80, 1.40), "Creativity": (1.20, 1.80), "Society": (4.00, 4.60)
             }
         }
         
@@ -518,6 +642,9 @@ class Person:
                 post_score = 0.3  # Возвращаем исходный базовый score для постов
             actions.append(("Post", post_score))
         
+        # Чем меньше осталось от привычного достатка, тем реже человек тратит
+        thrift = min(1.0, self.financial_capability / self.baseline_finance) ** 2 if self.baseline_finance else 1.0
+
         # PURCHASE logic (L1/L2/L3) - согласно ТЗ v1.8
         for level in ["L1", "L2", "L3"]:
             if self.can_purchase(current_time, level):
@@ -529,8 +656,9 @@ class Person:
                 else:  # L3
                     base_score = 0.05  # Снижаем для дорогих покупок
                 
-                score = base_score * getattr(action_config, 'shop_weights', {}).get(self.profession, 1.0)  # Согласно ТЗ
-                if trend and hasattr(trend, 'topic') and trend.topic == "Economic":
+                score = base_score * getattr(action_config, 'shop_weights', {}).get(self.profession, 1.0) * thrift
+                score *= 1 + MECHANICS["ADVERTISING"]["weight"] * self.desire
+                if trend and hasattr(trend, 'topic') and trend.topic.upper() == "ECONOMIC":
                     score *= 1.2  # Согласно ТЗ
                 actions.append((f"Purchase_{level}", score))
         
@@ -539,7 +667,7 @@ class Person:
             # Увеличиваем базовый вес саморазвития и делаем его менее зависимым от энергии
             base_score = 0.4  # Увеличиваем базовый вес саморазвития
             energy_factor = max(0.3, 1 - self.energy_level / 5)  # Минимум 0.3 даже при высокой энергии
-            score = base_score * energy_factor
+            score = base_score * energy_factor * (1 + MECHANICS["INSPIRATION"]["weight"] * self.inspiration)
             actions.append(("SelfDev", score))
         
         # Weighted selection согласно ТЗ
