@@ -92,19 +92,23 @@ def app(tmp_path):
     return create_app(World(agents=20, days=1, gods_path=tmp_path / "gods.json"), *HASHES)
 
 
-def enter(app, password):
-    client = TestClient(app)
+def enter(server, password):
+    """Ещё один браузер. Цикл событий у всех общий, как на настоящем сервере."""
+    client = TestClient(server.app)
+    client.portal = server.portal
     client.follow_redirects = False
     assert client.post("/login", data={"password": password}).status_code == 303
     return client
 
 
 def wait_for(socket, kind, test=lambda m: True, seconds=8.0):
-    deadline = time.monotonic() + seconds
+    deadline, unread = time.monotonic() + seconds, socket.__dict__.setdefault("unread", [])
     while time.monotonic() < deadline:
-        for message in socket.receive_json():
+        while unread:
+            message = unread.pop(0)
             if message["kind"] == kind and test(message):
                 return message
+        unread.extend(socket.receive_json())
     raise AssertionError(f"no {kind}")
 
 
@@ -117,8 +121,8 @@ def news(socket, text="На площади нашли дверь"):
 
 
 def test_guest_and_owner_play_together(app):
-    with TestClient(app):
-        guest, other, owner = enter(app, GUEST_PASSWORD), enter(app, GUEST_PASSWORD), enter(app, OWNER_PASSWORD)
+    with TestClient(app) as server:
+        guest, other, owner = (enter(server, p) for p in (GUEST_PASSWORD, GUEST_PASSWORD, OWNER_PASSWORD))
         with guest.websocket_connect("/ws") as g, other.websocket_connect("/ws") as o, owner.websocket_connect("/ws") as h:
             assert not wait_for(g, "you")["owner"] and wait_for(h, "you")["owner"]
 
@@ -166,8 +170,8 @@ def test_guest_and_owner_play_together(app):
 
 
 def test_guest_returns_under_the_same_id_after_logout(app):
-    with TestClient(app):
-        guest = enter(app, GUEST_PASSWORD)
+    with TestClient(app) as server:
+        guest = enter(server, GUEST_PASSWORD)
         with guest.websocket_connect("/ws") as socket:
             before = wait_for(socket, "you")["id"]
         guest.post("/logout")
@@ -179,7 +183,7 @@ def test_guest_returns_under_the_same_id_after_logout(app):
 
 def test_equal_passwords_make_nobody_an_owner():
     app = create_app(World(agents=5, days=1), HASHES[0], hash_password(GUEST_PASSWORD))
-    with TestClient(app), enter(app, GUEST_PASSWORD).websocket_connect("/ws") as socket:
+    with TestClient(app) as server, enter(server, GUEST_PASSWORD).websocket_connect("/ws") as socket:
         assert not wait_for(socket, "you")["owner"]
 
 
