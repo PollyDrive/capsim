@@ -7,9 +7,10 @@
 """
 
 import json
+import os
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
+from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
 
 from ..common.time_utils import convert_sim_time_to_human, get_simulation_day
 
@@ -32,13 +33,27 @@ Record = Dict[str, Any]
 class Journal:
     """Пишет записи в файл JSONL (если задан путь) и передаёт их слушателю."""
 
-    def __init__(self, path: Optional[Path] = None, listener: Optional[Callable[[Record], None]] = None):
+    def __init__(self, path: Optional[Path] = None, listener: Optional[Callable[[Record], None]] = None,
+                 after: Optional[Tuple[int, int]] = None):
+        """
+        Args:
+            after: Отметка из mark(): журнал продолжается с неё, а всё записанное позже стирается
+        """
         self.listener = listener
-        self._seq = 0
+        self._seq, self._size = after or (0, 0)
         self._file = None
         if path:
             path.parent.mkdir(parents=True, exist_ok=True)
-            self._file = path.open("w", encoding="utf-8")
+            if after and path.exists():
+                os.truncate(path, min(self._size, path.stat().st_size))
+            self._file = path.open("a" if after else "w", encoding="utf-8")
+
+    def mark(self) -> Tuple[int, int]:
+        """Место в журнале: номер последней записи и размер файла."""
+        if self._file:
+            self._file.flush()
+            self._size = os.fstat(self._file.fileno()).st_size
+        return self._seq, self._size
 
     @staticmethod
     def snapshot(agents: List["Person"]) -> State:
@@ -140,6 +155,7 @@ class Journal:
 
     def close(self) -> None:
         if self._file:
+            self.mark()
             self._file.close()
             self._file = None
 

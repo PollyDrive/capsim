@@ -59,6 +59,10 @@ class PriorityEvent:
         return self.priority > other.priority
 
 
+async def _noop(*_a: Any, **_kw: Any) -> None:
+    """Подменяет методы, которых нет у репозитория."""
+
+
 class SimulationEngine:
     """
     Центральный координатор всех операций симуляции.
@@ -127,6 +131,9 @@ class SimulationEngine:
         self.db_repo = db_repo
         self.simulation_id: Optional[UUID] = None
         self._running = False
+        self._seeded = False  # первые действия запланированы: продолжая мир, их не повторяют
+        # Во сколько раз чаще обычного верят мошенникам: наследство прошлого мира
+        self.gullibility = 1.0
         
         # НОВОЕ: Флаг для принудительного commit после определенных событий
         self._force_commit_after_this_event = False
@@ -148,9 +155,6 @@ class SimulationEngine:
             "close",
             "get_persons_count",
         ]
-        async def _noop(*_a, **_kw):
-            return None
-
         for _name in _needed_methods:
             if not hasattr(self.db_repo, _name):
                 setattr(self.db_repo, _name, _noop)
@@ -505,7 +509,8 @@ class SimulationEngine:
         agent_actions_scheduled = 0
         
         # Планируем начальные действия агентов
-        initial_scheduled = await self._schedule_seed_actions()
+        initial_scheduled = 0 if self._seeded else await self._schedule_seed_actions()
+        self._seeded = True
         agent_actions_scheduled += initial_scheduled
         
         logger.info(json.dumps({
@@ -576,8 +581,9 @@ class SimulationEngine:
                         }, default=str))
                         break
 
-                # Получаем следующее событие
-                priority_event = heapq.heappop(self.event_queue)
+                # Следующее событие остаётся в очереди, пока до него не дойдёт время:
+                # иначе мир, сохранённый во время ожидания, потерял бы его
+                priority_event = self.event_queue[0]
                 event_timestamp = priority_event.timestamp
 
                 # Проверяем, не вышли ли мы за пределы времени симуляции
@@ -591,8 +597,6 @@ class SimulationEngine:
                         "queue_size_remaining": len(self.event_queue),
                         "msg": "Simulation finished - time limit reached."
                     }, default=str))
-                    # Возвращаем событие в очередь и завершаем
-                    heapq.heappush(self.event_queue, priority_event)
                     break
 
                 # --- ИСПРАВЛЕНИЕ ЛОГИКИ СКОРОСТИ ---
@@ -601,7 +605,6 @@ class SimulationEngine:
                     waited = await self.pacer(event_timestamp - self.current_time)
                     if self.interventions:
                         # Время стоит там, где вмешались; прерванное событие ждёт дальше
-                        heapq.heappush(self.event_queue, priority_event)
                         if waited is not None:
                             self.current_time = min(event_timestamp, self.current_time + waited)
                         await self._process_interventions()
@@ -619,6 +622,7 @@ class SimulationEngine:
                         await asyncio.sleep(sleep_duration)
 
                 # Теперь, после паузы, продвигаем время симуляции
+                heapq.heappop(self.event_queue)
                 self.current_time = event_timestamp
                 
                 await self._process_event(priority_event.event)
@@ -687,6 +691,10 @@ class SimulationEngine:
                 "real_duration_sec": time.time() - self._simulation_start_real
             }, default=str))
 
+    def __getstate__(self) -> Dict[str, Any]:
+        """Для сохранения мира: журнал и пульт у продолженного мира будут свои."""
+        return {**self.__dict__, "journal": None, "pacer": None}
+
     def intervene(self, event: BaseEvent) -> None:
         """Вмешательство извне: событие сработает в текущий момент, вне очереди."""
         self.interventions.append(event)
@@ -717,7 +725,7 @@ class SimulationEngine:
 
     def fraud_factor(self) -> float:
         """Во сколько раз законы помогают или мешают мошенникам."""
-        return math.prod(c.fraud for c in self.active_conditions())
+        return self.gullibility * math.prod(c.fraud for c in self.active_conditions())
 
     def _hall_news(self) -> Optional[Dict[str, Any]]:
         """Состояние мэрии, если оно изменилось с прошлой записи журнала."""

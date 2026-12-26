@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from collections import deque
 from datetime import datetime
 from pathlib import Path
@@ -15,7 +16,9 @@ from ..domain.schedule import SHORT_DAY, SLEEP, activity
 from ..domain.world_events import CATALOG, CityNewsEvent, ConditionEndEvent, LawEvent, WeatherEvent
 from ..engine.journal import Journal
 from ..engine.simulation_engine import SimulationEngine
+from . import save
 from .gods import OWNER, Gods, Refusal, Visitor
+from .season import BREAK_SEC, DAY_MIN, KARMA, Chronicle, Seasons
 from .storyteller import MAX_BATCH, Storyteller
 from .town import ERRAND_MIN, PLACES, Errand, Habits, errand_place, habits, whereabouts
 from .tuning import Tuning
@@ -31,6 +34,12 @@ SNAPSHOT_POSTS = 200
 TIMELINE_LENGTH = 300
 VIEWER_QUEUE_SIZE = 5000
 MAX_NEWS_LENGTH = 280
+KEEPER_PERIOD_SEC = 1.0
+SAVE_PERIOD_SEC = 30.0
+SAVE_SHARE = 0.005  # на время сохранения мир замирает: большие миры сохраняются реже
+# Из чего состоит мир: всё это переживает перезапуск сервера вместе с движком
+SAVED = ("agents", "posts", "timelines", "where", "asleep", "_habits", "_errands", "authors", "_slots", "hall",
+         "now", "status", "_waiting", "chronicle", "break_left", "speed")
 REMOVED_TEXT = "Хозяин мира убрал эту новость."
 
 # Claude не успевает за быстрым временем: что не влезло в очередь, говорит готовыми фразами
@@ -61,18 +70,23 @@ class World:
 
     def __init__(self, agents: int = 50, days: int = 7, journal_dir: Optional[Path] = None,
                  storyteller: Optional[Storyteller] = None, settings_path: Optional[Path] = None,
-                 keep_journals: Optional[int] = None, gods_path: Optional[Path] = None):
+                 keep_journals: Optional[int] = None, gods_path: Optional[Path] = None,
+                 save_path: Optional[Path] = None, seasons_path: Optional[Path] = None):
         self.tuning = Tuning(agents, days, settings_path)
         self.journal_dir = journal_dir
         self.keep_journals = keep_journals  # None: старые записи не удаляются
         self.storyteller = storyteller
         self.gods = Gods(gods_path)
+        self.seasons = Seasons(seasons_path)
+        self.save_path = save_path  # None: мир живёт, пока работает сервер
         self.speed = SPEEDS[1]
         self._playing = asyncio.Event()
         self._playing.set()
         self._viewers: Dict[asyncio.Queue, Visitor] = {}
         self._restarting = asyncio.Lock()
         self._tasks: List[asyncio.Task] = []
+        self._keeper: Optional[asyncio.Task] = None
+        self._stamp = save.shape(extra=(World._reset,))
         self._reset()
 
     def _reset(self) -> None:
@@ -88,8 +102,11 @@ class World:
         self.hall: Optional[Dict[str, Any]] = None  # казна, мэр, выборы
         self.now = 0.0
         self.status = "running"
+        self.chronicle = Chronicle()
+        self.break_left = BREAK_SEC  # сколько секунд до нового мира, когда этот закончится
         self._sleep_debt = 0.0
         self._journal: Optional[Journal] = None
+        self._journal_path: Optional[Path] = None
         self._engine: Optional[SimulationEngine] = None
         # Посты, которым ещё не досталось слов; в ленту они выходят строго по порядку
         self._waiting: Deque[Dict[str, Any]] = deque()
@@ -97,33 +114,142 @@ class World:
 
     # --- жизненный цикл -------------------------------------------------
 
+    async def open(self) -> None:
+        """Сервер запустился: мир продолжается с места остановки или начинается новый."""
+        if not self._restore():
+            await self.start()
+        self._keeper = asyncio.create_task(self._keep())
+
+    async def close(self) -> None:
+        """Сервер останавливается: мир сохраняется и ждёт следующего запуска."""
+        if self._keeper:
+            self._keeper.cancel()
+            await asyncio.gather(self._keeper, return_exceptions=True)
+        await self._halt()
+        self._save()
+        self._journal.close()
+
     async def start(self) -> None:
         self._reset()
-        path = None
         if self.journal_dir:
             self._drop_old_journals()
-            path = self.journal_dir / f"{datetime.now():%Y-%m-%d_%H-%M-%S}.jsonl"
-        self._journal = Journal(path=path, listener=self._on_record)
+            self._journal_path = self.journal_dir / f"{datetime.now():%Y-%m-%d_%H-%M-%S}.jsonl"
+        self._journal = Journal(path=self._journal_path, listener=self._on_record)
 
+        legacy = self.seasons.legacy
         repo = InMemoryRepository()
-        self.tuning.enrich(repo.config["professions"])
+        self.tuning.enrich(repo.config["professions"], legacy.money)
         engine = SimulationEngine(repo, journal=self._journal, pacer=self._pace)
         await engine.initialize(self.tuning.agents, self.tuning.days, repo.config)
+        engine.gullibility = legacy.gullibility
+        for person in engine.agents:
+            person.feed_mood = legacy.mood
         self._engine = engine
-        self._tasks = [
-            asyncio.create_task(self._run(engine)),
-            asyncio.create_task(self._tick()),
-        ]
+        self._live()
+
+    def _live(self) -> None:
+        self._tasks = [asyncio.create_task(self._tick())]
+        if self.status == "running":
+            self._tasks.append(asyncio.create_task(self._run(self._engine)))
         if self.storyteller:
             self._tasks.append(asyncio.create_task(self._tell()))
 
-    async def stop(self) -> None:
+    async def _halt(self) -> None:
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks = []
+
+    async def stop(self) -> None:
+        await self._halt()
         if self._journal:
             self._journal.close()
+
+    # --- сохранение и смена сезонов ---------------------------------------
+
+    def _save(self) -> None:
+        if not self.save_path or not self._engine:
+            return
+        if self.status == "failed":  # сломанный мир продолжать незачем
+            self.save_path.unlink(missing_ok=True)
+            return
+        save.write(self.save_path, self._stamp, {
+            "world": {name: getattr(self, name) for name in SAVED},
+            "playing": self._playing.is_set(),
+            "engine": self._engine,
+            "journal": (self._journal_path, self._journal.mark()),
+        })
+
+    def _restore(self) -> bool:
+        """Поднимает сохранённый мир. Всё, что он прожил после сохранения, забывается и в журнале."""
+        state = save.read(self.save_path, self._stamp) if self.save_path else None
+        if not state:
+            return False
+        self._reset()
+        for name in SAVED:
+            setattr(self, name, state["world"][name])
+        if not state["playing"]:
+            self._playing.clear()
+
+        self._journal_path, mark = state["journal"]
+        self._journal = Journal(self._journal_path, self._on_record, after=mark)
+        engine = self._engine = state["engine"]
+        engine.journal, engine.pacer = self._journal, self._pace
+        if engine.event_queue:
+            # Часть ожидания до следующего события уже прошла
+            engine.current_time = max(engine.current_time, min(self.now, engine.event_queue[0].timestamp))
+        if self._waiting:
+            self._has_waiting.set()
+            if not self.storyteller:  # Claude больше не пишет: ждать слов не от кого
+                self._waiting.clear()
+        self._live()
+        return True
+
+    async def _keep(self) -> None:
+        """Сохраняет мир и, когда сезон закончился, после перерыва начинает новый."""
+        next_save = time.monotonic() + SAVE_PERIOD_SEC
+        while True:
+            await asyncio.sleep(KEEPER_PERIOD_SEC)
+            try:
+                if self.status != "running" and self._playing.is_set():
+                    self.break_left = max(0.0, self.break_left - KEEPER_PERIOD_SEC)
+                    if not self.break_left and self._viewers:  # без зрителей новый мир подождёт
+                        await self.restart()
+                started = time.monotonic()
+                if started >= next_save and not self._restarting.locked():
+                    next_save = started + SAVE_PERIOD_SEC
+                    self._save()
+                    next_save += (time.monotonic() - started) / SAVE_SHARE
+            except Exception:
+                logger.exception("the world keeper stumbled")
+
+    def _finish_season(self) -> None:
+        results = self.chronicle.results(self.agents, self.posts.values(), self.now)
+        self.seasons.finish(results, self._days())
+        self.status = "finished"
+
+    def _days(self) -> int:
+        return round(self._engine.end_time / DAY_MIN) if self._engine else self.tuning.days
+
+    def _season_number(self) -> int:
+        """Номер мира на экране: законченный сезон остаётся собой, пока не начнётся новый."""
+        return self.seasons.number - (self.status == "finished")
+
+    def season(self) -> Dict[str, Any]:
+        """Всё о сезонах для отдельной панели."""
+        past = self.seasons.describe(self.gods.banned)
+        finished = self.status == "finished"
+        before = past[1:] if finished else past
+        story = past[0] if finished else self.chronicle.results(self.agents, self.posts.values(), self.now)
+        if not finished:
+            del story["karma"], story["gods"]  # судить рано: деньги и настроение сильнее всего скачут в первые дни
+        return {
+            "number": self._season_number(),
+            "karma": {code: spec["title"] for code, spec in KARMA.items()},
+            "legacy": before[0]["legacy"] if before else [],
+            "story": story,
+            "past": before,
+        }
 
     async def restart(self) -> None:
         if self._restarting.locked():
@@ -147,7 +273,7 @@ class World:
     async def _run(self, engine: SimulationEngine) -> None:
         try:
             await engine.run_simulation()
-            self.status = "finished"
+            self._finish_season()
         except Exception:
             self.status = "failed"
             logger.exception("simulation failed")
@@ -213,6 +339,7 @@ class World:
         if any(c.slot == slot for c in self._engine.active_conditions()):
             self._yield_to_author(slot, visitor)
         event.god = self.authors[slot] = {"id": visitor.id, "name": self.gods.name(visitor)}
+        self.chronicle.act(visitor.id, self.gods.name(visitor))
         self.gods.spend(visitor)
         self._intervene(event)
         self._tell_you(visitor)
@@ -310,9 +437,11 @@ class World:
                 self.where[agent["id"]] = self._habits[agent["id"]].home
                 if self._doing(agent["id"]) == SLEEP:
                     self.asleep.add(agent["id"])
+            self.chronicle.begin(self.agents)
             return
 
         self.now = record["t"]
+        self.chronicle.note(record)
         for agent_id, changes in record["changes"].items():
             state = self.agents[agent_id]["state"]
             for name, (_, new) in changes.items():
@@ -448,7 +577,9 @@ class World:
     def _on_read(self, record: Dict[str, Any]) -> None:
         post = self.posts[record["trend_id"]]
         post["read"] += len(record["readers"])
-        post["touched"] += sum(record["readers"].values())
+        touched_now = sum(record["readers"].values())
+        post["touched"] += touched_now
+        self.chronicle.read(post, touched_now)
         for reader_id, touched in record["readers"].items():
             what = "scammed" if reader_id in record.get("victims", {}) else "touched" if touched else "read"
             self._remember(reader_id, record, what, post_id=post["id"])
@@ -561,6 +692,8 @@ class World:
             "paused": not self._playing.is_set(),
             "speed": self.speed,
             "status": self.status,
+            "season": {"number": self._season_number(), "days": self._days(),
+                       "left": None if self.status == "running" else round(self.break_left)},
             "conditions": self.conditions(),
             "writer": self.writer(),
         }

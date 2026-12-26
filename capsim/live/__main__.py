@@ -20,14 +20,15 @@ MAX_MESSAGE_BYTES = 64 * 1024
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="CAPSIM: живая лента симуляции")
-    parser.add_argument("--agents", type=int, help="сколько жителей (по умолчанию 50 или как в настройках)")
-    parser.add_argument("--days", type=int, help="сколько дней (по умолчанию 7 или как в настройках)")
+    parser.add_argument("--agents", type=int, help="сколько жителей в следующем мире (по умолчанию 50 или как в настройках)")
+    parser.add_argument("--days", type=int, help="сколько дней в следующем мире (по умолчанию 7 или как в настройках)")
     parser.add_argument("--port", type=int, default=8010)
     parser.add_argument("--host", default="127.0.0.1", help="какой адрес слушать; кроме этого компьютера только с паролем")
     parser.add_argument("--behind-proxy", action="store_true",
                         help="верить адресу посетителя от прокси; порт при этом не должен быть виден снаружи")
     parser.add_argument("--keep-journals", type=int, help="сколько последних записей хранить (по умолчанию все)")
     parser.add_argument("--journal-dir", type=Path, default=Path("journals"))
+    parser.add_argument("--new", action="store_true", help="начать новый мир, а не продолжить сохранённый")
     parser.add_argument("--claude", action="store_true", help="тексты постов пишет Claude (платные запросы к API)")
     parser.add_argument("--claude-model", default=DEFAULT_MODEL)
     parser.add_argument("--claude-posts", type=int, default=300, help="сколько постов за запуск отдать Claude")
@@ -55,7 +56,10 @@ def main() -> None:
 
     world = World(journal_dir=args.journal_dir, storyteller=storyteller, settings_path=args.settings,
                   gods_path=args.journal_dir / "gods.json",
-                  keep_journals=args.keep_journals)
+                  keep_journals=args.keep_journals,
+                  save_path=args.journal_dir / "world.pickle", seasons_path=args.journal_dir / "seasons.json")
+    if args.new:
+        world.save_path.unlink(missing_ok=True)
     # Явно заданное в командной строке важнее сохранённого с экрана
     world.tuning.agents = args.agents or world.tuning.agents
     world.tuning.days = args.days or world.tuning.days

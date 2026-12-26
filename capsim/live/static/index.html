@@ -53,6 +53,9 @@ h1{font-size:15px;font-weight:700;margin-inline-end:10px}
 #power:hover{background:var(--fill)}#power b,#power span{display:block}#power span{font-size:14px;color:var(--soft)}
 #hall section{margin-top:20px}#hall h3{margin-bottom:8px}#hall .state button{font-weight:600}#hall .state button:hover{text-decoration:underline;text-underline-offset:3px}
 #hall .soft{line-height:1.4}#hall ul{list-style:none;margin:0;padding:0;font-size:14px}#hall li{padding:8px 0;border-top:1px solid var(--line)}#hall time{color:var(--soft)}
+#season section{margin-top:20px}#season h3{margin-bottom:8px}#season .soft{line-height:1.4}#season .btn{width:100%;justify-content:center;margin-top:12px}
+#season ul{list-style:none;margin:0;padding:0;font-size:14px}#season li{padding:8px 0;border-top:1px solid var(--line);line-height:1.4}#season li b{display:block}
+#season summary{min-height:44px;display:flex;justify-content:space-between;align-items:center;gap:10px;cursor:pointer;border-top:1px solid var(--line);font-weight:600}#season summary:hover{background:var(--fill)}#season summary span{font-weight:400}
 .empty{padding:40px 0;color:var(--soft)}
 
 #stage{container-type:inline-size;position:relative;overflow:hidden;background:#10161c;display:flex;flex-direction:column}
@@ -113,11 +116,11 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
 .topic span:first-child{grid-column:1/-1}.topic .bar{grid-column:1;grid-row:2}.topic b{font-variant-numeric:tabular-nums}
 .topic:hover{background:var(--fill)}.topic[aria-pressed=true]{background:var(--ink);color:var(--bg)}
 
-@media(max-width:1260px){#speeds span{display:none}#play{min-width:128px}header .btn{padding:0 11px}}
+@media(max-width:1260px){#speeds span,header .word{display:none}#play{min-width:128px}header .btn{padding:0 11px}}
 @container(max-width:640px){#god .weather .btn span{display:none}#god .weather .btn[aria-pressed=true] span{display:inline}}
 @media(max-width:820px){
   body{grid-template:auto 52dvh minmax(0,1fr)/minmax(0,1fr)}
-  header{padding:6px 12px;gap:4px 10px}h1,#speeds span{display:none}#clock{font-size:21px}#when{flex:1 0 190px}#note{font-size:13px;line-height:1.25}
+  header{padding:6px 12px;gap:4px 10px}h1,#speeds span{display:none}#clock{font-size:21px}#when{flex:1 0 128px}#note{font-size:13px;line-height:1.25}
   #play{min-width:0;order:5;padding:0 12px}#play span{display:none}#speeds{order:6;flex:1 0 220px;justify-content:space-between}header .word{display:none}header .btn{padding:0 10px}
   #power{position:static}#fresh{top:10px}
   #stage{grid-row:2}#flow{grid-row:3;border:0;border-top:1px solid var(--line)}
@@ -135,6 +138,7 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
   <h1>CAPSIM</h1>
   <div id="when"><div id="clock">День 1, 08:00</div>
   <div id="note" class="soft" role="status">Подключаюсь к миру</div></div>
+  <button id="seasonOpen" class="btn" aria-controls="season" hidden></button>
   <button id="play" class="btn main"></button>
   <div id="speeds" role="group" aria-label="Сколько длится час мира"></div>
   <button id="toWorld" class="btn" aria-label="Новый мир"></button>
@@ -168,7 +172,7 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
       <button class="btn main">Опубликовать</button>
     </form>
   </div>
-  <aside id="side" class="plate" hidden><div id="who" hidden></div><div id="setup" hidden></div><div id="hall" hidden></div><div id="gods" hidden></div></aside>
+  <aside id="side" class="plate" hidden><div id="who" hidden></div><div id="setup" hidden></div><div id="hall" hidden></div><div id="gods" hidden></div><div id="season" hidden></div></aside>
   <div id="foot">
     <div class="under"><p id="where" class="plate"></p>
       <div id="eye" class="plate" role="group" aria-label="Камера"></div></div>
@@ -336,8 +340,14 @@ function drawClock() {
     $('play').setAttribute('aria-label', clock.paused ? 'Продолжить' : 'Пауза');
   }
   drawGodLine();
-  $('play').disabled = clock.status !== 'running';
-  $('note').textContent = clock.status === 'finished' ? 'История мира закончилась' : clock.status === 'failed' ? 'Мир остановился из-за ошибки'
+  const {number, days, left} = clock.season;
+  $('seasonOpen').hidden = false;
+  if ($('seasonOpen').dataset.now !== `${number} ${days}`) {
+    $('seasonOpen').dataset.now = `${number} ${days}`; $('seasonOpen').textContent = `Сезон ${number}`;
+    $('seasonOpen').title = `Сезон ${number}, длится ${days} ${plural(days, 'день', 'дня', 'дней')}`;
+  }
+  if ($('seasonLeft')) $('seasonLeft').textContent = breakText();
+  $('note').textContent = clock.status === 'finished' ? `Сезон закончен. ${breakText()}` : clock.status === 'failed' ? `Мир остановился из-за ошибки. ${breakText()}`
     : clock.paused ? 'Время остановлено' : `Живут ${agents.size} ${plural(agents.size, 'человек', 'человека', 'человек')}${asleep.size ? `, спят ${asleep.size}` : ''}`;
   city.clock(clock);
   drawConditions();
@@ -394,7 +404,7 @@ async function openPerson(id) {
   await drawPerson();
   $('close')?.focus({preventScroll: true});
 }
-function side(id) { for (const k of ['who', 'setup', 'hall', 'gods']) $(k).hidden = k !== id; $('side').hidden = !id; }
+function side(id) { for (const k of ['who', 'setup', 'hall', 'gods', 'season']) $(k).hidden = k !== id; $('side').hidden = !id; }
 // --- боги ---
 let you = {}, present = {gods: [], watching: 0}, readyAt = 0, noticeTimer;
 const mine = c => you.owner || c.god?.id === you.id;
@@ -428,6 +438,45 @@ function drawGods() {
 function openGods() { closePerson(); drop(null); side('gods'); drawnForm = null; drawGods(); ($('godName') ?? $('close')).focus({preventScroll: true}); }
 $('godsOpen').onclick = () => $('gods').hidden ? openGods() : side(null);
 setInterval(drawGodLine, 1000);
+
+// --- сезоны ---
+const breakText = () => { const left = clock.season.left; return clock.paused ? 'Перерыв на паузе' : left > 0 ? `Новый мир через ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'Новый мир начинается'; };
+const verdict = k => k >= .66 ? 'намного лучше обычного' : k >= .25 ? 'лучше обычного' : k > -.25 ? 'как обычно' : k > -.66 ? 'хуже обычного' : 'намного хуже обычного';
+const karmaBars = (titles, karma) => Object.entries(titles).map(([code, title]) => share(h('span', {textContent: title}), Math.max(.04, (karma[code] + 1) / 2), verdict(karma[code]), karma[code] >= .25 ? 'p' : karma[code] <= -.25 ? 'n' : 's'));
+const times = n => `${n} ${plural(n, 'раз', 'раза', 'раз')}`;
+function storyList(s) {
+  const line = (title, text) => text ? h('li', {}, h('b', {textContent: title}), text) : null, laws = Object.entries(s.laws);
+  const mayors = s.mayors.map(m => `${m.name}, «${camps[m.camp]}»`), trouble = [s.scandals && `скандалов ${s.scandals}`, s.resignations && `отставок ${s.resignations}`].filter(Boolean).join(', ');
+  return h('ul', {}, ...[
+    line('Деньги жителя', `В начале ${comma(s.money[0])}, ${s.karma ? 'в конце' : 'сейчас'} ${comma(s.money[1])}`),
+    line('Мошенники', s.victims ? `Обманули жителей ${times(s.victims)}` : 'Никого не обманули'),
+    line(mayors.length > 1 ? 'Мэры' : 'Мэр', mayors.join('; ')), line('В мэрии', trouble),
+    line('Законы', laws.map(([title, n]) => n > 1 ? `${title} (${times(n)})` : title).join(', ')),
+    line('Разбогател сильнее всех', s.richest && `${s.richest.name}, ${JOBS[s.richest.profession][0].toLowerCase()}`),
+    line('Прославился сильнее всех', s.famous && `${s.famous.name}, ${JOBS[s.famous.profession][0].toLowerCase()}`),
+    line('Самый заметный пост', s.loudest && `«${s.loudest.text}» ${s.loudest.name}, задело ${s.loudest.touched}`),
+    line('Боги', s.gods?.map(g => `${g.name}: вмешательств ${g.acts}, задело ${g.touched}`).join('; '))].filter(Boolean));
+}
+async function drawSeason() {
+  const answer = await fetch('/api/season');
+  if (!answer.ok || $('season').hidden) return;
+  const s = await answer.json(), over = clock.status !== 'running', box = $('season'), days = clock.season.days;
+  const block = (title, ...kids) => h('section', {}, h('h3', {textContent: title}), ...kids), soft = textContent => h('p', {className: 'soft', textContent});
+  const inherits = lines => lines.length ? lines.map(soft) : [soft('Ничего особенного: прошлый город жил как обычно.')];
+  const last = s.story.karma;
+  box.replaceChildren(...[
+    h('div', {className: 'top'}, h('div', {}, h('h2', {textContent: last ? `Итоги сезона ${s.number}` : `Сезон ${s.number}`})), shut(() => side(null))),
+    over ? h('p', {id: 'seasonLeft', className: 'soft', textContent: breakText()}) : soft(`Город живёт ${days} ${plural(days, 'день', 'дня', 'дней')}. Потом итоги, перерыв и новый город, которому достанется карма этого.`),
+    over && you.owner ? h('button', {className: 'btn main', textContent: 'Начать новый мир сейчас', onclick: () => send({command: 'restart'})}) : null,
+    last ? block('Карма', ...karmaBars(s.karma, last)) : null,
+    last ? block('Что получит новый город', ...inherits(s.story.legacy)) : s.past.length ? block(`Наследство сезона ${s.past[0].number}`, ...inherits(s.legacy)) : null,
+    block(last ? 'Как это было' : 'Что уже случилось', storyList(s.story)),
+    s.past.length ? block('Прошлые сезоны', ...s.past.map(p => h('details', {}, h('summary', {}, `Сезон ${p.number}`, h('span', {className: 'soft', textContent: new Date(p.ended).toLocaleDateString('ru', {day: 'numeric', month: 'long'})})),
+      ...karmaBars(s.karma, p.karma), storyList(p)))) : null].filter(Boolean));
+  return true;
+}
+async function openSeason() { closePerson(); drop(null); side('season'); if (await drawSeason()) $('close').focus({preventScroll: true}); }
+$('seasonOpen').onclick = () => $('season').hidden ? openSeason() : side(null);
 
 // --- власть ---
 let hall = null, camps = {};
@@ -512,7 +561,7 @@ async function drawPerson() {
 addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
   const opened = ['laws', 'news'].find(k => !$(k).hidden);
-  if (opened) { drop(null); $(opened + 'Open').focus(); } else if (!$('setup').hidden || !$('hall').hidden || !$('gods').hidden) side(null); else closePerson();
+  if (opened) { drop(null); $(opened + 'Open').focus(); } else if (!$('setup').hidden || !$('hall').hidden || !$('gods').hidden || !$('season').hidden) side(null); else closePerson();
 });
 
 // --- настройки ---
@@ -553,7 +602,7 @@ function drawSetup() {
       knob({id: 'w-money', label: 'Деньги на старте', value: draft.money, min: s.money_range[0], max: s.money_range[1], step: .1, show: v => v === 1 ? 'как обычно' : `× ${comma(v)}`, input: v => { draft.money = v; }}),
       h('section', {className: 'jobs'}, h('h3', {textContent: 'Профессии'}), ...Object.keys(s.population).map(p =>
         knob({id: 'p-' + p, label: JOBS[p][0], value: draft.population[p], max: s.max_share, step: .01, show: v => v ? `около ${heads(v)}` : 'никого', input: v => { draft.population[p] = v; recount(); }}))),
-      h('div', {className: 'foot'}, h('p', {className: 'soft', textContent: 'Текущая лента исчезнет, её журнал останется в папке journals.'}),
+      h('div', {className: 'foot'}, h('p', {className: 'soft', textContent: clock.status === 'running' ? `Сезон ${clock.season.number} начнётся заново и без итогов. Текущая лента исчезнет, её журнал останется в папке journals.` : 'Новый сезон начнётся сразу, не дожидаясь конца перерыва.'}),
         h('button', {id: 'create', className: 'btn main', textContent: 'Создать мир', onclick: () => {
           if (!Object.values(draft.population).some(Boolean)) { $('create').previousSibling.textContent = 'Все профессии на нуле. Добавьте хотя бы одну, чтобы в мире кто-то жил.'; return; }
           send({command: 'tune', value: draft}); send({command: 'restart'}); draft = null; side(null);
@@ -585,6 +634,7 @@ const handle = {
   removed(m) { for (const p of posts) { if (p.id === m.id) { p.text = m.text; p.removed = true; } if (p.parent?.id === m.id) p.parent.text = m.text; } redraw(); drawHall(); },
   snapshot(m) {
     agents = new Map(m.agents.map(a => [a.id, a]));
+    const reborn = clock.season && (clock.status !== 'running' || clock.season.number !== m.clock.season.number) && m.clock.status === 'running';
     posts = m.posts; byId = new Map(posts.map(p => [p.id, p])); clock = m.clock;
     places = m.places; where = m.where; asleep = new Set(m.asleep);
     city.load(m.agents, where); city.sleep(asleep);
@@ -595,8 +645,15 @@ const handle = {
     drawnConditions = ''; settings = m.settings; drawSetup();
     hall = m.hall; camps = m.camps;
     redraw(); drawTopics(); drawClock(); drawPower();
+    if (!$('season').hidden) reborn ? side(null) : drawSeason();
+    else if (clock.status === 'finished' && $('side').hidden) openSeason();
   },
-  clock(m) { clock = m; drawClock(); },
+  clock(m) {
+    const ended = clock.status === 'running' && m.status !== 'running';
+    clock = m; drawClock();
+    // Итоги открываются сами, но не поверх того, что человек читает или пишет
+    if (ended) { if (!$('season').hidden) drawSeason(); else if ($('side').hidden && $('laws').hidden && $('news').hidden) openSeason(); }
+  },
   settings(m) { settings = m.settings; if (tab === 'mechanics' && !$('setup').matches(':has(input:active)')) { const id = document.activeElement?.id; drawSetup(); if (id && !$('setup').hidden) $(id)?.focus({preventScroll: true}); } },
   post(m) { addPost(m.post); if (m.post.city) drawHall(); },
   hall(m) { hall = m.hall; drawPower(); },

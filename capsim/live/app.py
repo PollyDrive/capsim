@@ -39,9 +39,9 @@ def create_app(world: World, password_hash: Optional[str] = None,
     """
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        await world.start()
+        await world.open()
         yield
-        await world.stop()
+        await world.close()
 
     app = FastAPI(title="CAPSIM Live", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.world = world
@@ -73,6 +73,10 @@ def create_app(world: World, password_hash: Optional[str] = None,
     @app.get("/api/posts/{post_id}/replies")
     async def replies(post_id: str) -> List[Dict[str, Any]]:
         return world.replies(post_id)
+
+    @app.get("/api/season")
+    async def season() -> Dict[str, Any]:
+        return world.season()
 
     @app.websocket("/ws")
     async def feed(socket: WebSocket) -> None:

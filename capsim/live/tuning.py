@@ -97,11 +97,16 @@ class Tuning:
             "money": 1.0,
         })
 
-    def enrich(self, professions: Dict[str, Any]) -> None:
-        """Меняет стартовые деньги в справочнике профессий будущего мира."""
+    def enrich(self, professions: Dict[str, Any], legacy: float = 1.0) -> None:
+        """
+        Меняет стартовые деньги в справочнике профессий будущего мира.
+
+        Args:
+            legacy: Во сколько раз прошлый мир сделал этот богаче
+        """
         for spec in professions.values():
             wealth = spec["attributes"]
-            wealth["financial_capability"] = [min(5.0, v * self.money) for v in wealth["financial_capability"]]
+            wealth["financial_capability"] = [min(5.0, v * self.money * legacy) for v in wealth["financial_capability"]]
 
     def describe(self) -> Dict[str, Any]:
         """Всё, что нужно экрану настроек."""
