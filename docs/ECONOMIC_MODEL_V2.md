@@ -132,32 +132,13 @@ STATUS_LOSSES:
   inactivity_penalty: -0.05  # Штраф за неактивность (еженедельно)
 ```
 
-### 6. Ночной цикл восстановления
+### 6. Новый день и зарплата
 
-#### Алгоритм ночного восстановления (00:00)
-```python
-def night_recovery(agent):
-    # 1. Восстановление времени
-    agent.time_budget = get_max_time_budget(agent.profession)
-    
-    # 2. Восстановление энергии
-    energy_recovery = NIGHT_RECOVERY.energy_bonus * (5.0 - agent.energy_level)
-    agent.energy_level = min(5.0, agent.energy_level + energy_recovery)
-    
-    # 3. Начисление дохода (если был рост социального статуса)
-    if agent.social_status_delta > 0:
-        income = calculate_daily_income(agent)
-        agent.financial_capability += income
-    
-    # 4. Списание обязательных расходов
-    expenses = DAILY_EXPENSES[agent.profession]
-    agent.financial_capability = max(0.0, agent.financial_capability - expenses)
-    
-    # 5. Сброс дневных счетчиков
-    agent.purchases_today = 0
-    agent.actions_today = 0
-    agent.social_status_delta = 0
-```
+У каждого своё расписание, подробнее в `work_hours_integration.md`.
+
+- **После сна** (`start_day`): новое свободное время, обязательные расходы, пособие безработным, счётчики с нуля.
+- **После смены** (`pay_shift`): доход за отработанную часть смены с поправкой на законы.
+- **Силы** возвращает сам сон, понемногу каждые 20 минут.
 
 ## Конфигурационные файлы
 
@@ -170,7 +151,8 @@ ENERGY_COSTS: {...}
 TIME_COSTS: {...}
 STATUS_GAINS: {...}
 STATUS_LOSSES: {...}
-NIGHT_RECOVERY: {...}
+NEW_DAY: {...}
+DAILY_BENEFIT: {...}
 ```
 
 ### Обновления actions.yaml

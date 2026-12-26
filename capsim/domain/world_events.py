@@ -97,6 +97,7 @@ class CityNewsEvent(BaseEvent):
             base_virality=spec["virality"], coverage_level=CoverageLevel.HIGH.value,
             sentiment=self.sentiment,
         )
+        trend.posted_at, trend.reply_boost = self.timestamp, spec["reply_boost"]
         engine.active_trends[str(trend.trend_id)] = trend
         self.created_trend = trend
         engine.add_to_batch_update({
@@ -111,7 +112,7 @@ class CityNewsEvent(BaseEvent):
             "parent_trend_id": None,
             "timestamp": self.timestamp,
         })
-        reading = TrendInfluenceEvent(self.timestamp + 5.0, trend.trend_id, reply_boost=spec["reply_boost"])
+        reading = TrendInfluenceEvent(self.timestamp + 5.0, trend.trend_id)
         engine.add_event(reading, reading.priority, reading.timestamp)
 
 

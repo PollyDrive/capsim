@@ -70,11 +70,6 @@ ECONOMIC_BALANCE_METRICS = {
         'capsim_energy_recovery_events_total',
         'Total energy recovery events processed'
     ),
-    'night_recovery_success': Counter(
-        'capsim_night_recovery_success_total',
-        'Successful night recovery operations',
-        ['recovery_type']
-    ),
     'social_status_changes': Counter(
         'capsim_social_status_changes_total',
         'Social status changes tracked',
@@ -438,11 +433,6 @@ def record_daily_expenses(profession: str, amount: float):
 def record_energy_recovery():
     """Record energy recovery event."""
     ECONOMIC_BALANCE_METRICS['energy_recovery_events'].inc()
-
-
-def record_night_recovery(recovery_type: str):
-    """Record successful night recovery operation."""
-    ECONOMIC_BALANCE_METRICS['night_recovery_success'].labels(recovery_type=recovery_type).inc()
 
 
 def record_social_status_change(change_type: str, profession: str):

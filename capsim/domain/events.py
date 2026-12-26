@@ -14,7 +14,8 @@ import sys
 import random
 
 from ..common.mechanics import MECHANICS
-from .feed import notices, show
+from .feed import missed, notices, show
+from . import schedule
 
 if TYPE_CHECKING:
     from .person import Person
@@ -39,7 +40,7 @@ def should_save_attribute_change(attribute_name: str, delta: float, reason: str)
     }
     
     # Особые случаи для определенных причин
-    if reason in ["MorningRecovery", "EnergyRecovery"]:
+    if reason == "EnergyRecovery":
         # Для восстановления сохраняем только с вероятностью 2%
         return random.random() < 0.02
     
@@ -57,7 +58,7 @@ def should_save_attribute_change(attribute_name: str, delta: float, reason: str)
 
 class EventPriority(IntEnum):
     """Event priority levels for v1.8 priority queue system."""
-    SYSTEM = 100       # DailyResetEvent, EnergyRecoveryEvent - highest priority
+    SYSTEM = 100       # WakeUpEvent, PaydayEvent, SaveDailyTrendEvent - highest priority
     AGENT_ACTION = 50  # PublishPost, Purchase, SelfDev actions
     TREND = 30         # TrendInfluenceEvent - social influence processing
     ENERGY_RECOVERY = 20  # EnergyRecoveryEvent - lower priority than agent actions
@@ -130,6 +131,9 @@ class PublishPostAction(BaseEvent):
             }))
             return
             
+        if not agent.awake(self.timestamp):
+            return  # собирался написать, но уснул
+
         # Проверить возможность действия согласно ТЗ v1.8
         if not agent.can_post(self.timestamp):
             logger.info(json.dumps({
@@ -203,6 +207,7 @@ class PublishPostAction(BaseEvent):
             sentiment=sentiment
         )
         
+        new_trend.posted_at = self.timestamp
         # Добавить тренд в активные тренды
         engine.active_trends[str(new_trend.trend_id)] = new_trend
         self.created_trend = new_trend
@@ -280,8 +285,15 @@ class EnergyRecoveryEvent(BaseEvent):
     
     def process(self, engine: "SimulationEngine") -> None:
         """Execute energy recovery for all agents."""
-        # v1.9: passive recovery rebalance
-        recovery_amount = 0.12 * engine.recovery_factor()
+        work, short_day = MECHANICS["WORK"], engine.short_day()
+        weather = engine.recovery_factor()
+        # Погода мешает или помогает отдыхать, но усталость от работы не отменяет
+        change = {
+            schedule.SLEEP: MECHANICS["SLEEP"]["gain"] * weather,
+            schedule.FREE: work["rest"] * weather,
+            schedule.LUNCH: work["rest"] * weather,
+            schedule.WORK: -work["energy"],
+        }
         self.recovered_agent_ids: list[str] = []  # For logging into events table
 
         from capsim.common.settings import action_config
@@ -292,9 +304,17 @@ class EnergyRecoveryEvent(BaseEvent):
             agent.trend_receptivity += gap * action_config.receptivity["recovery_rate"]
             agent.calm_down()
 
-            if agent.energy_level < 5:
+            doing = agent.doing(self.timestamp, short_day)
+            if doing == schedule.WORK and agent.energy_level >= work["min_energy"]:
+                agent.worked += self.INTERVAL_MIN
+            elif agent.worked and doing in (schedule.FREE, schedule.SLEEP):
+                payday = PaydayEvent(self.timestamp, agent.id)
+                engine.add_event(payday, payday.priority, payday.timestamp)
+
+            recovery_amount = change[doing]
+            if recovery_amount < 0 or agent.energy_level < 5:
                 old_energy = agent.energy_level
-                agent.energy_level = min(5, agent.energy_level + recovery_amount)
+                agent.energy_level = max(0.0, min(5.0, agent.energy_level + recovery_amount))
                 self.recovered_agent_ids.append(str(agent.id))
                 
                 # Создаем запись в person_attribute_history только для значимых изменений
@@ -328,237 +348,74 @@ class EnergyRecoveryEvent(BaseEvent):
         logger.info(json.dumps({
             "event": "energy_recovery_completed",
             "updated_agents": len(engine.agents),
-            "recovery_amount": recovery_amount,
             "recovered_agents": len(self.recovered_agent_ids),
             "timestamp": self.timestamp
         }, default=str))
 
 
-# ---------------- v1.9 DAILY CYCLE ----------------
+# ---------------- СУТКИ ----------------
 
+class _PersonalEvent(BaseEvent):
+    """Событие в жизни одного человека, которое меняет его состояние."""
 
-class NightCycleEvent(BaseEvent):
-    """Marks the start of nightly inactivity period (00:00-08:00). Purely logging for now."""
-
-    def __init__(self, timestamp: float):
+    def __init__(self, timestamp: float, agent_id: UUID):
         super().__init__(EventPriority.SYSTEM, timestamp)
+        self.agent_id = agent_id
 
     def process(self, engine: "SimulationEngine") -> None:
-        # ИСПРАВЛЕНИЕ: Проверяем время окончания симуляции перед планированием следующего события
-        next_timestamp = self.timestamp + 1440.0
-        if engine.should_schedule_future_event(next_timestamp):
-            next_night = NightCycleEvent(next_timestamp)
-            engine.add_event(next_night, EventPriority.SYSTEM, next_timestamp)
-        else:
-            logger.info(json.dumps({
-                "event": "night_cycle_ended",
-                "reason": "simulation_end_time_reached",
-                "timestamp": self.timestamp,
-                "end_time": engine.end_time
-            }, default=str))
-
-        logger.info(json.dumps({
-            "event": "night_cycle_start",
-            "timestamp": self.timestamp
-        }, default=str))
-
-
-class MorningRecoveryEvent(BaseEvent):
-    """Restores energy & finances at 08:00 each day."""
-
-    def __init__(self, timestamp: float):
-        super().__init__(EventPriority.SYSTEM, timestamp)
-
-    def process(self, engine: "SimulationEngine") -> None:
-        from capsim.common.settings import action_config as _ac
-
-        energy_bonus = _ac.night_recovery["energy_bonus"] if hasattr(_ac, "night_recovery") else 1.2
-        financial_bonus = _ac.night_recovery["financial_bonus"] if hasattr(_ac, "night_recovery") else 1.0
-
-        recovered = 0
-        for agent in engine.agents:
-            changes: dict[str, float] = {}
-
-            if agent.energy_level < 5.0:
-                delta_e = min(5.0, agent.energy_level + energy_bonus) - agent.energy_level
-                if delta_e:
-                    changes["energy_level"] = delta_e
-
-            # ИСПРАВЛЕНИЕ: Восстанавливаем финансы всегда, если они меньше максимума
-            if agent.financial_capability < 5.0 and not math.isnan(agent.financial_capability):
-                delta_f = min(5.0, agent.financial_capability + financial_bonus) - agent.financial_capability
-                if delta_f > 0 and not math.isnan(delta_f):
-                    changes["financial_capability"] = delta_f
-
-            if not changes:
-                continue
-
-            # Apply effects
-            agent.apply_effects(changes)
-
-            # ИСПРАВЛЕНИЕ: Убираем person_state update - не обновляем таблицу persons
-            # Все изменения атрибутов сохраняются только в person_attribute_history
-
-            # Add attribute_history only for significant changes
-            for attr, delta in changes.items():
-                if should_save_attribute_change(attr, delta, "MorningRecovery"):
-                    engine.add_to_batch_update({
-                        "type": "attribute_history",
-                        "person_id": agent.id,
-                        "simulation_id": engine.simulation_id,
-                        "attribute_name": attr,
-                        "old_value": getattr(agent, attr) - delta,
-                        "new_value": getattr(agent, attr),
-                        "delta": delta,
-                        "reason": "MorningRecovery",
-                        "source_trend_id": None,
-                        "change_timestamp": self.timestamp
-                    })
-            recovered += 1
-
-        # ИСПРАВЛЕНИЕ: Проверяем время окончания симуляции перед планированием следующего события
-        next_timestamp = self.timestamp + 1440.0
-        if engine.should_schedule_future_event(next_timestamp):
-            next_morning = MorningRecoveryEvent(next_timestamp)
-            engine.add_event(next_morning, EventPriority.SYSTEM, next_timestamp)
-        else:
-            logger.info(json.dumps({
-                "event": "morning_recovery_cycle_ended",
-                "reason": "simulation_end_time_reached",
-                "timestamp": self.timestamp,
-                "end_time": engine.end_time
-            }, default=str))
-
-        logger.info(json.dumps({
-            "event": "morning_recovery_completed",
-            "recovered_agents": recovered,
-            "energy_bonus": energy_bonus,
-            "financial_bonus": financial_bonus,
-            "timestamp": self.timestamp
-        }, default=str))
-
-
-class NightRecoveryEvent(BaseEvent):
-    """v2.0: Событие ночного восстановления ресурсов агентов с экономической моделью."""
-    
-    def __init__(self, timestamp: float):
-        super().__init__(EventPriority.SYSTEM, timestamp)
-    
-    def process(self, engine: "SimulationEngine") -> None:
-        """Обработать ночное восстановление для всех агентов согласно экономической модели v2.0."""
-        try:
-            from ..common.economic_balance import economic_balance_manager
-        except ImportError:
-            logger.warning("Economic balance manager not available, skipping night recovery")
+        agent = engine.find_agent(self.agent_id)
+        if not agent:
             return
-        
-        recovery_count = 0
-        total_changes = {
-            "time_budget": 0.0,
-            "energy_level": 0.0,
-            "financial_capability": 0.0,
-            "daily_expenses": 0.0
-        }
-        
-        for agent in engine.agents:
-            before = {name: getattr(agent, name) for name in
-                      ("time_budget", "energy_level", "financial_capability", "social_status")}
-            changes = economic_balance_manager.perform_night_recovery(agent, engine.income_factor())
-            if changes:
-                recovery_count += 1
-                
-                # Записываем изменения в историю атрибутов
-                for attr_name, delta in changes.items():
-                    if attr_name in total_changes:
-                        total_changes[attr_name] += delta
-                    
-                # В историю идёт итог ночи: доход и расходы меняют одни и те же деньги
-                for attr_name, old_value in before.items():
-                    delta = getattr(agent, attr_name) - old_value
-                    if not delta:
-                        continue
-                    engine.add_to_batch_update({
-                        "type": "attribute_history",
-                        "person_id": agent.id,
-                        "simulation_id": engine.simulation_id,
-                        "attribute_name": attr_name,
-                        "old_value": old_value,
-                        "new_value": getattr(agent, attr_name),
-                        "delta": delta,
-                        "reason": "NightRecovery",
-                        "source_trend_id": None,
-                        "change_timestamp": self.timestamp
-                    })
-        
-        # Планируем следующее ночное восстановление (через 24 часа)
-        next_recovery_time = self.timestamp + 1440.0  # 24 часа = 1440 минут
-        if engine.should_schedule_future_event(next_recovery_time):
-            next_recovery = NightRecoveryEvent(timestamp=next_recovery_time)
-            engine.add_event(next_recovery, EventPriority.SYSTEM, next_recovery_time)
-        else:
-            logger.info(json.dumps({
-                "event": "night_recovery_cycle_ended",
-                "reason": "simulation_end_time_reached",
-                "timestamp": self.timestamp,
-                "end_time": engine.end_time
-            }, default=str))
-        
-        logger.info(json.dumps({
-            "event": "night_recovery_completed",
-            "recovered_agents": recovery_count,
-            "total_changes": total_changes,
-            "timestamp": self.timestamp
-        }, default=str))
+        names = ("time_budget", "financial_capability", "social_status")
+        before = {name: getattr(agent, name) for name in names}
+        self.happen(agent, engine)
+        for name, old in before.items():
+            new = getattr(agent, name)
+            if new != old:
+                engine.add_to_batch_update({
+                    "type": "attribute_history",
+                    "person_id": agent.id,
+                    "simulation_id": engine.simulation_id,
+                    "attribute_name": name,
+                    "old_value": old,
+                    "new_value": new,
+                    "delta": new - old,
+                    "reason": self.__class__.__name__.removesuffix("Event"),
+                    "source_trend_id": None,
+                    "change_timestamp": self.timestamp,
+                })
+
+    def happen(self, agent: "Person", engine: "SimulationEngine") -> None:
+        raise NotImplementedError
 
 
-class DailyResetEvent(BaseEvent):
-    """v1.8: Event для ежедневного сброса счетчиков агентов (каждые 1440 минут)."""
-    
-    def __init__(self, timestamp: float):
-        super().__init__(EventPriority.SYSTEM, timestamp)
-    
-    def process(self, engine: "SimulationEngine") -> None:
-        """Execute daily reset for all agents."""
-        reset_count = 0
-        
-        for agent in engine.agents:
-            reset_done = False
-            if agent.purchases_today > 0:
-                agent.purchases_today = 0
-                reset_done = True
-            # ИСПРАВЛЕНИЕ: Сбрасываем счетчик всех действий в день
-            if agent.actions_today > 0:
-                agent.actions_today = 0
-                reset_done = True
-            # v1.8: обнуляем per-level timestamps
-            if getattr(agent, 'last_purchase_ts', None):
-                agent.last_purchase_ts = {"L1": None, "L2": None, "L3": None}
-                reset_done = True
-            if reset_done:
-                reset_count += 1
-        
-        # ИСПРАВЛЕНИЕ: Проверяем время окончания симуляции перед планированием следующего события
-        next_timestamp = self.timestamp + 1440.0
-        if engine.should_schedule_future_event(next_timestamp):
-            next_reset = DailyResetEvent(timestamp=next_timestamp)
-            engine.add_event(next_reset, EventPriority.SYSTEM, next_timestamp)
-            next_reset_log = next_timestamp
-        else:
-            logger.info(json.dumps({
-                "event": "daily_reset_cycle_ended",
-                "reason": "simulation_end_time_reached",
-                "timestamp": self.timestamp,
-                "end_time": engine.end_time
-            }, default=str))
-            next_reset_log = None
-        
-        logger.info(json.dumps({
-            "event": "daily_reset_completed",
-            "reset_agents": reset_count,
-            "total_agents": len(engine.agents),
-            "timestamp": self.timestamp,
-            "next_reset": next_reset_log
-        }, default=str))
+class WakeUpEvent(_PersonalEvent):
+    """Человек проснулся: начался его новый день, и он смотрит, что пропустил."""
+
+    def happen(self, agent: "Person", engine: "SimulationEngine") -> None:
+        from ..common.economic_balance import economic_balance_manager
+        economic_balance_manager.start_day(agent)
+
+        slept_since = schedule.last_bed(agent.routine, self.timestamp)
+        for trend in missed(agent, engine.active_trends.values(), slept_since):
+            reading = TrendInfluenceEvent(self.timestamp + random.uniform(5.0, 40.0), trend.trend_id, only=agent.id)
+            if engine.should_schedule_future_event(reading.timestamp):
+                engine.add_event(reading, reading.priority, reading.timestamp)
+
+        following = WakeUpEvent(schedule.next_wake(agent.routine, self.timestamp), agent.id)
+        if engine.should_schedule_future_event(following.timestamp):
+            engine.add_event(following, following.priority, following.timestamp)
+
+
+class PaydayEvent(_PersonalEvent):
+    """Смена кончилась: платят за отработанные часы."""
+
+    def happen(self, agent: "Person", engine: "SimulationEngine") -> None:
+        from ..common.economic_balance import economic_balance_manager
+        whole = schedule.paid_minutes(agent.routine, engine.short_day())
+        share = agent.worked / whole if whole else 0.0
+        agent.worked = 0.0
+        economic_balance_manager.pay_shift(agent, share, engine.income_factor() * MECHANICS["WORK"]["pay"])
 
 
 class PurchaseAction(BaseEvent):
@@ -896,10 +753,10 @@ class SaveDailyTrendEvent(BaseEvent):
 class TrendInfluenceEvent(BaseEvent):
     """Событие распространения влияния тренда."""
     
-    def __init__(self, timestamp: float, trend_id: UUID, reply_boost: float = 1.0):
+    def __init__(self, timestamp: float, trend_id: UUID, only: Optional[UUID] = None):
         super().__init__(EventPriority.TREND, timestamp)
         self.trend_id = trend_id
-        self.reply_boost = reply_boost  # во сколько раз охотнее отвечают на запись города
+        self.only = only  # один читатель, который догоняет пропущенное за ночь
         self.victims: dict[UUID, float] = {}  # у кого мошенник выманил деньги и сколько
         self.readers: dict[UUID, bool] = {}  # кто прочитал -> попало ли в интересы
 
@@ -1068,8 +925,11 @@ class TrendInfluenceEvent(BaseEvent):
             return
             
         # 1. Алгоритм решает, кому показать пост, а человек, тратить ли на него время
+        shown = show(engine.agents, trend) if self.only is None else [a for a in engine.agents if a.id == self.only]
         potential_audience = [
-            agent for agent in show(engine.agents, trend) if notices(agent, trend, self.timestamp)
+            agent for agent in shown
+            if agent.awake(self.timestamp) and str(trend.trend_id) not in agent.exposure_history
+            and notices(agent, trend, self.timestamp)
         ]
         
         # Создаем простой контекст для передачи affinity_map  
@@ -1083,7 +943,7 @@ class TrendInfluenceEvent(BaseEvent):
         influenced_agents_count = 0
         
         # Лавину ответов сдерживает внимание: каждый прочитанный пост стоит времени
-        likeliness_to_respond = MECHANICS["FEED"]["reply_chance"] * self.reply_boost
+        likeliness_to_respond = MECHANICS["FEED"]["reply_chance"] * trend.reply_boost
 
         author = engine.find_agent(trend.originator_id) if trend.originator_id else None
         author_job = author.profession if author else None

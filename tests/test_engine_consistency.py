@@ -2,6 +2,7 @@
 
 import asyncio
 import random
+from collections import Counter
 from uuid import uuid4
 
 import pytest
@@ -74,14 +75,20 @@ def test_system_events_do_not_multiply(run):
     _, records, _ = run
     kinds = [r["type"] for r in records]
     assert kinds.count("EnergyRecoveryEvent") <= 1.5 * 1440 / EnergyRecoveryEvent.INTERVAL_MIN
-    for once in ("DailyResetEvent", "NightRecoveryEvent", "MorningRecoveryEvent"):
-        assert kinds.count(once) == 1, once
+    # За полтора дня каждый просыпается один или два раза и получает не больше двух зарплат
+    for kind in ("WakeUpEvent", "PaydayEvent"):
+        times = Counter(r["agent_id"] for r in records if r["type"] == kind)
+        assert times and max(times.values()) <= 2, kind
 
 
-def test_agents_are_silent_at_night(run):
-    _, records, _ = run
-    # Действие планируется с задержкой до часа, поэтому первый час ночи допустим
-    assert not [r for r in records if "post" in r and 1020 < r["t"] < 1440]
+def test_sleeping_people_do_nothing(run):
+    engine, records, _ = run
+    people = {str(a.id): a for a in engine.agents}
+    deeds = [r for r in records if r["type"] in ("PublishPostAction", "PurchaseAction", "SelfDevAction") and r["changes"]]
+    # Дело начинают на пару минут позже, чем решились
+    assert deeds and all(people[r["agent_id"]].awake(r["t"]) or people[r["agent_id"]].awake(r["t"] - 15) for r in deeds)
+    for record in records:
+        assert all(people[reader].awake(record["t"]) for reader in record.get("readers", {}))
 
 
 def test_posts_use_known_topics_and_reach_interested_readers(run):
@@ -119,8 +126,8 @@ def test_reading_is_applied_once():
 def test_people_keep_interest_in_the_feed(run):
     engine, records, _ = run
     assert not [a for a in engine.agents if a.trend_receptivity < 0.1]
-    second_morning = [r for r in records if "post" in r and r["t"] >= 1440]
-    assert len(second_morning) > 20
+    second_day = [r for r in records if "post" in r and r["t"] >= 1440]
+    assert len(second_day) > 20
 
 
 def test_journal_replays_to_the_final_state(run):

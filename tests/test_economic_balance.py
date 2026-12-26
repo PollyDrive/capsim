@@ -129,49 +129,32 @@ class TestEconomicBalanceManager:
         manager.apply_energy_cost(low_energy_person, "post")
         assert low_energy_person.energy_level == 0.0
     
-    def test_perform_night_recovery(self, manager, test_person):
-        """Тест ночного восстановления."""
-        # Устанавливаем начальные значения
+    def test_start_day(self, manager, test_person):
+        """Новый день: свежее время, расходы, счётчики с нуля; силы возвращает только сон."""
         test_person.time_budget = 1.0
         test_person.energy_level = 2.0
-        test_person.financial_capability = 2.0
+        test_person.financial_capability = 3.0
         test_person.purchases_today = 3
         test_person.actions_today = 5
-        
-        # Отслеживаем изменение статуса (положительное)
-        manager.track_status_change(test_person, 0.5)
-        
-        changes = manager.perform_night_recovery(test_person)
-        
-        # Проверяем восстановление времени
+
+        manager.start_day(test_person)
+
         assert test_person.time_budget == 4.0  # Максимум для Developer
-        assert "time_budget" in changes
-        
-        # Проверяем восстановление энергии
-        assert test_person.energy_level > 2.0
-        assert "energy_level" in changes
-        
-        # Проверяем начисление дохода (был рост статуса и достаточно действий)
-        assert test_person.financial_capability > 2.0
-        assert "financial_capability" in changes
-        
-        # Проверяем списание расходов
-        assert "daily_expenses" in changes
-        
-        # Проверяем сброс счетчиков
+        assert test_person.financial_capability == pytest.approx(1.0)  # расходы Developer 2.0
+        assert test_person.energy_level == 2.0
         assert test_person.purchases_today == 0
         assert test_person.actions_today == 0
-    
-    def test_perform_night_recovery_no_income(self, manager, test_person):
-        """Тест ночного восстановления без начисления дохода."""
-        # Нет роста статуса или недостаточно действий
-        test_person.actions_today = 1
-        
-        changes = manager.perform_night_recovery(test_person)
-        
-        # Доход не должен начисляться
-        assert "financial_capability" not in changes or changes["financial_capability"] <= 0
-    
+
+    def test_pay_shift_follows_worked_hours(self, manager, test_person):
+        """Платят за отработанное, а не просто за наступление утра."""
+        test_person.baseline_finance = 1.0
+        test_person.financial_capability = 0.0
+        half = manager.pay_shift(test_person, 0.5)
+        test_person.financial_capability = 0.0
+        assert manager.pay_shift(test_person, 1.0) == pytest.approx(2 * half) and half > 0
+        test_person.financial_capability = 0.0
+        assert manager.pay_shift(test_person, 0.0) == 0.0
+
     def test_track_status_change(self, manager, test_person):
         """Тест отслеживания изменений социального статуса."""
         person_id = str(test_person.id)
@@ -182,31 +165,6 @@ class TestEconomicBalanceManager:
         # Проверяем что изменения накапливаются
         assert manager._daily_status_changes[person_id] == 0.5
     
-    def test_is_night_time(self, manager):
-        """Тест определения ночного времени."""
-        # 02:00 (120 минут) - ночь
-        assert manager.is_night_time(120.0) is True
-        
-        # 10:00 (600 минут) - день
-        assert manager.is_night_time(600.0) is False
-        
-        # 07:59 (479 минут) - ночь
-        assert manager.is_night_time(479.0) is True
-        
-        # 08:00 (480 минут) - день
-        assert manager.is_night_time(480.0) is False
-    
-    def test_should_trigger_night_recovery(self, manager):
-        """Тест определения необходимости ночного восстановления."""
-        current_time = 1500.0  # Больше суток
-        last_recovery = 50.0   # Давно было
-        
-        assert manager.should_trigger_night_recovery(current_time, last_recovery) is True
-        
-        # Недавно было восстановление
-        recent_recovery = 1450.0
-        assert manager.should_trigger_night_recovery(current_time, recent_recovery) is False
-
 
 class TestEconomicBalanceIntegration:
     """Интеграционные тесты экономической модели."""
@@ -238,14 +196,10 @@ class TestEconomicBalanceIntegration:
             # Отслеживаем рост статуса
             manager.track_status_change(agent, 0.1)
         
-        # Ночное восстановление
-        changes = manager.perform_night_recovery(agent)
-        
-        # Проверяем что агент получил доход
+        # Смена, сон и новый день
+        manager.pay_shift(agent, 1.0)
         assert agent.financial_capability > initial_financial
-        
-        # Проверяем что энергия восстановилась
-        assert agent.energy_level > 3.0
+        manager.start_day(agent)
         
         # Проверяем что время восстановилось
         assert agent.time_budget == 3.0  # Максимум для Businessman
@@ -275,27 +229,16 @@ class TestEconomicBalanceIntegration:
             actions_today=5
         )
         
-        # Отслеживаем рост статуса для обоих
-        manager.track_status_change(businessman, 0.5)
-        manager.track_status_change(unemployed, 0.5)
-        
-        # Ночное восстановление
-        businessman_changes = manager.perform_night_recovery(businessman)
-        unemployed_changes = manager.perform_night_recovery(unemployed)
-        
-        # Бизнесмен должен получить доход
-        businessman_income = businessman_changes.get("financial_capability", 0)
-        assert businessman_income > 0
-        
-        # Безработный не должен получить доход
-        unemployed_income = unemployed_changes.get("financial_capability", 0)
-        assert unemployed_income == 0
-        
-        # Расходы должны отличаться
-        businessman_expenses = businessman_changes.get("daily_expenses", 0)
-        unemployed_expenses = unemployed_changes.get("daily_expenses", 0)
-        assert businessman_expenses > unemployed_expenses
-    
+        # Бизнесмен получает доход, безработный нет
+        assert manager.pay_shift(businessman, 1.0) > 0
+        assert manager.pay_shift(unemployed, 1.0) == 0
+
+        # Расходы отличаются, а безработному помогает пособие
+        assert manager.calculate_daily_expenses(businessman) > manager.calculate_daily_expenses(unemployed)
+        unemployed.financial_capability = 0.0
+        manager.start_day(unemployed)
+        assert unemployed.financial_capability > 0
+
     def test_energy_balance(self):
         """Тест баланса энергии в течение дня."""
         manager = EconomicBalanceManager()
@@ -316,14 +259,6 @@ class TestEconomicBalanceIntegration:
         assert agent.energy_level < 5.0
         assert agent.energy_level == pytest.approx(5.0 - total_cost)
         
-        # Ночное восстановление
-        initial_energy = agent.energy_level
-        changes = manager.perform_night_recovery(agent)
-        
-        # Энергия должна восстановиться
-        assert agent.energy_level > initial_energy
-        assert changes["energy_level"] > 0
-
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

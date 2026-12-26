@@ -47,7 +47,6 @@ class ActionConfig:
             self.shop_weights = config_data.get('SHOP_WEIGHTS', {})
             self.receptivity = config_data.get('RECEPTIVITY', self.receptivity)
             self.day_pace = config_data.get('DAY_PACE', self.day_pace)
-            self.night_recovery = config_data.get('NIGHT_RECOVERY', {"energy_bonus":1.2, "financial_bonus":1.0})
             
             logger.info(f"✅ ActionConfig loaded from {config_path}")
             
@@ -108,7 +107,6 @@ class ActionConfig:
             "Philosopher": 0.75,
             "Unemployed": 0.60
         }
-        self.night_recovery = {"energy_bonus":1.2, "financial_bonus":1.0}
 
 
 class Settings:

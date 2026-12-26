@@ -15,7 +15,7 @@ class EventPriority(IntEnum):
     При равных приоритетах - по временным меткам.
     """
     
-    SYSTEM = 100       # DailyResetEvent, EnergyRecoveryEvent
+    SYSTEM = 100       # WakeUpEvent, PaydayEvent, SaveDailyTrendEvent
     AGENT_ACTION = 50  # PublishPost, Purchase, SelfDev  
     LOW = 0            # Низкоприоритетные события
 

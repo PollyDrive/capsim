@@ -1,15 +1,16 @@
 """
 Где сейчас каждый житель.
 
-Движок не знает о местах: он считает только события. Здесь по времени суток,
-профессии, погоде, законам и последним делам человека выбирается место, где его
-показать на карте. На саму симуляцию это не влияет.
+Движок не знает о местах: он считает только события. Здесь по расписанию человека
+(capsim/domain/schedule.py), погоде, законам и последним делам выбирается место,
+где его показать на карте. На саму симуляцию это не влияет.
 """
 
 import random
 from typing import Any, Dict, NamedTuple, Optional, Set
 
-from ..common.time_utils import get_simulation_day
+from ..common.mechanics import MECHANICS
+from ..domain.schedule import SHORT_DAY, SLEEP, WORK as ON_SHIFT, Routine, activity, clock_hour, next_bed
 
 HOMES = 10
 
@@ -33,16 +34,19 @@ VIRTUES = {"education": "library", "sport": "stadium", "spiritual": "temple", "a
 LEISURE = ("park", "park", "square", "cafe", "stadium", "theatre", "mall")
 SHELTER = {"park": "cafe", "square": "hall", "stadium": "mall"}
 
+NIGHT_PLACES = {"cafe", "square", "park", "hospital", "factory"}  # остальное ночью закрыто
+NIGHT_OUT = ("cafe", "cafe", "square", "park")
+
 ERRAND_MIN = 45
-LUNCH_MIN = 45
 OUTING_MIN = 100
+BEFORE_BED_MIN = 40
 TIRED = 1.0
 
 
 class Habits(NamedTuple):
     home: str
     work: Optional[str]
-    late: float  # на сколько минут человек живёт позже других
+    routine: Routine
 
 
 class Errand(NamedTuple):
@@ -51,8 +55,11 @@ class Errand(NamedTuple):
 
 
 def habits(number: int, agent: Dict[str, Any]) -> Habits:
-    late = random.Random(agent["id"]).uniform(0, 60)
-    return Habits(f"home{number % HOMES}", WORK[agent["profession"]], late)
+    routine = Routine(**{**agent["routine"], "shift": tuple(agent["routine"]["shift"] or ()) or None})
+    work = WORK[agent["profession"]] if routine.shift else None
+    if routine.nocturnal and work and work not in NIGHT_PLACES:
+        work = "cafe"
+    return Habits(f"home{number % HOMES}", work, routine)
 
 
 def errand_place(record: Dict[str, Any]) -> str:
@@ -77,22 +84,25 @@ def whereabouts(agent: Dict[str, Any], habit: Habits, now: float, codes: Set[str
     Returns:
         Ключ из PLACES
     """
-    minute = (now + 8 * 60) % 1440 - habit.late
-    if not 8 * 60 <= minute < 22 * 60 + 30:
+    doing = activity(habit.routine, now, SHORT_DAY in codes)
+    if doing == SLEEP:
         return habit.home
 
-    work_ends = (14 if "short_day" in codes else 18) * 60
-    lunch = 12 * 60 + 30 <= minute < 12 * 60 + 30 + LUNCH_MIN
+    energy, hour = agent["state"]["energy_level"], clock_hour(now)
+    night = not 7 <= hour < 23
     if errand and now < errand.until:
         place = errand.place
-    elif habit.work and minute < work_ends and not lunch:
+    elif doing == ON_SHIFT and energy >= MECHANICS["WORK"]["min_energy"]:
         place = habit.work
-    elif agent["state"]["energy_level"] < TIRED or (minute >= work_ends and "storm" in codes):
+    elif energy < TIRED or "storm" in codes or next_bed(habit.routine, now) - now < BEFORE_BED_MIN:
         return habit.home
     else:
-        outing = random.Random(f"{agent['id']}|{get_simulation_day(now)}|{int(minute // OUTING_MIN)}")
-        good_day = {"sun", "heat"} & codes
-        place = outing.choice(("park", "square", "stadium") if good_day else (*LEISURE, habit.home))
+        outing = random.Random(f"{agent['id']}|{int(now // OUTING_MIN)}")
+        good_day = {"sun", "heat"} & codes and hour < 22
+        choice = NIGHT_OUT if night else ("park", "square", "stadium") if good_day else LEISURE
+        place = outing.choice((*choice, habit.home) if night or not good_day else choice)
+    if night and place not in NIGHT_PLACES:
+        return habit.home
 
     if {"rain", "storm"} & codes:
         place = SHELTER.get(place, place)

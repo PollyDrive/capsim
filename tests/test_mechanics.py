@@ -131,15 +131,14 @@ def test_advertising_wakes_desire_until_it_is_banned():
     assert ad.created_trend.coverage_level == "Low"
 
 
-def test_income_laws_change_night_income():
+def test_income_laws_change_the_pay():
     engine = world()
     LawEvent(0.0, "raise").process(engine)
     assert engine.income_factor() == pytest.approx(1.4)
 
     def earned(factor):
-        worker = person("Worker", financial_capability=2.0, actions_today=5)
-        economic_balance_manager.track_status_change(worker, 0.1)
-        return economic_balance_manager.perform_night_recovery(worker, factor)["financial_capability"]
+        worker = person("Worker", financial_capability=1.0)
+        return economic_balance_manager.pay_shift(worker, 1.0, factor)
     assert earned(1.4) == pytest.approx(earned(1.0) * 1.4)
 
 

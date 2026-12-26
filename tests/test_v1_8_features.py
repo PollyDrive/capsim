@@ -13,7 +13,7 @@ import json
 from capsim.domain.person import Person
 from capsim.common.settings import action_config
 from capsim.common.metrics import record_action, ACTIONS_TOTAL, AGENT_ATTRIBUTE
-from capsim.domain.events import DailyResetEvent, EventPriority
+from capsim.domain.events import EventPriority
 
 # Import lazily to avoid missing factory in minimal env
 try:
@@ -199,32 +199,6 @@ class TestV18Features:
         # Action should be one of valid types
         if action_name:
             assert action_name in ["Post", "Purchase_L1", "Purchase_L2", "Purchase_L3", "SelfDev"]
-    
-    @pytest.mark.asyncio
-    async def test_daily_reset_event(self):
-        """Test DailyResetEvent functionality."""
-        # Create mock engine with agents
-        mock_engine = Mock()
-        mock_agents = []
-        
-        for i in range(3):
-            agent = Person(profession="Developer", simulation_id=uuid4())
-            agent.purchases_today = 3  # Set some purchases
-            mock_agents.append(agent)
-        
-        mock_engine.agents = mock_agents
-        mock_engine.add_event = Mock()
-        
-        # Create and execute daily reset event
-        reset_event = DailyResetEvent(timestamp=1440.0)
-        reset_event.process(mock_engine)
-        
-        # Check all agents have reset purchases
-        for agent in mock_agents:
-            assert agent.purchases_today == 0
-        
-        # Check next event scheduled
-        assert mock_engine.add_event.called
     
     def test_action_config_loading(self):
         """Test action configuration loads correctly."""

@@ -15,13 +15,14 @@ import time
 from datetime import datetime, timedelta
 from dataclasses import dataclass, field
 
+from ..domain import schedule
 from ..domain.feed import form_circles
 from ..domain.person import Person
 from ..common.mechanics import MECHANICS, headcount
 from ..domain.trend import Trend
 from ..domain.events import (
     BaseEvent, EventPriority, PublishPostAction, PurchaseAction, SelfDevAction,
-    EnergyRecoveryEvent, DailyResetEvent, SaveDailyTrendEvent, NightRecoveryEvent,
+    EnergyRecoveryEvent, SaveDailyTrendEvent, WakeUpEvent,
     should_save_attribute_change
 )
 from ..common.clock import Clock, create_clock
@@ -431,6 +432,7 @@ class SimulationEngine:
             self.agents = converted
         
         form_circles(self.agents)
+        schedule.assign_routines(self.agents)
 
         # Загрузить начальные тренды (если есть)
         existing_trends = await self.db_repo.get_active_trends(self.simulation_id)
@@ -458,8 +460,6 @@ class SimulationEngine:
         if self.end_time is None:
             return
 
-        from capsim.domain.events import NightCycleEvent, MorningRecoveryEvent, DailyResetEvent, SaveDailyTrendEvent, NightRecoveryEvent
-
         logger.info(json.dumps({
             "event": "scheduling_system_events_for_duration",
             "end_time": self.end_time,
@@ -471,10 +471,7 @@ class SimulationEngine:
         first_events = [
             EnergyRecoveryEvent(EnergyRecoveryEvent.INTERVAL_MIN),
             SaveDailyTrendEvent(midnight - 60.0),    # 23:00
-            NightCycleEvent(midnight),               # 00:00
-            NightRecoveryEvent(midnight + 1.0),      # считает доход по actions_today, поэтому до сброса
-            DailyResetEvent(midnight + 2.0),
-            MorningRecoveryEvent(1440.0),            # 08:00 следующего дня
+            *(WakeUpEvent(schedule.next_wake(a.routine, 0.0), a.id) for a in self.agents if a.routine),
         ]
         for event in first_events:
             if event.timestamp < self.end_time:
@@ -709,6 +706,10 @@ class SimulationEngine:
         """Во сколько раз законы изменили доход."""
         return math.prod(c.income for c in self.active_conditions())
 
+    def short_day(self) -> bool:
+        """Действует ли закон о коротком рабочем дне."""
+        return any(c.code == schedule.SHORT_DAY for c in self.active_conditions())
+
     def advertising_banned(self) -> bool:
         return any(c.ad_ban for c in self.active_conditions())
 
@@ -777,7 +778,7 @@ class SimulationEngine:
                     return
                 
             # Системные события НЕ имеют agent_id или trend_id
-            # (EnergyRecoveryEvent, DailyResetEvent, SaveDailyTrendEvent)
+            # (EnergyRecoveryEvent, SaveDailyTrendEvent)
             
             # Добавляем событие в batch для сохранения в БД
             try:
@@ -835,22 +836,7 @@ class SimulationEngine:
         - PublishPost для агентов с высокой социальной активностью
         - Purchase для агентов с достаточными финансовыми возможностями  
         - SelfDev для агентов с низкой энергией
-        
-        ВАЖНО: Проверяет рабочие часы - агенты неактивны с 00:00 до 08:00.
         """
-        from capsim.common.time_utils import is_work_hours, convert_sim_time_to_human
-        
-        # Проверяем рабочие часы для агентов
-        if not is_work_hours(self.current_time):
-            human_time = convert_sim_time_to_human(self.current_time)
-            logger.info(json.dumps({
-                "event": "agent_actions_skipped",
-                "reason": "night_time",
-                "current_time": self.current_time,
-                "human_time": human_time,
-                "message": "Агенты неактивны в ночное время (00:00-08:00)"
-            }, default=str))
-            return 0
         
         scheduled_count = 0
         context = SimulationContext(
@@ -865,6 +851,8 @@ class SimulationEngine:
         selfdev_agents = []
         
         for agent in self.agents:
+            if not agent.awake(self.current_time):
+                continue
             # Логируем атрибуты агента для отладки
             logger.info(json.dumps({
                 "event": "agent_attributes_check",
@@ -884,7 +872,8 @@ class SimulationEngine:
                 agent.trend_receptivity >= 0.1):
                 post_agents.append(agent)
                 
-            if (agent.financial_capability >= 0.05 and 
+            if (schedule.shops_open(self.current_time) and
+                agent.financial_capability >= 0.05 and 
                 agent.time_budget >= 0.5):
                 purchase_agents.append(agent)
                 
@@ -1307,28 +1296,12 @@ class SimulationEngine:
         """
         Пакетное планирование новых действий агентов.
         
-        ВАЖНО: Проверяет рабочие часы - агенты неактивны с 00:00 до 08:00.
-        
         Args:
             new_actions_batch: Список новых действий для планирования
             
         Returns:
             Количество запланированных действий
         """
-        from capsim.common.time_utils import is_work_hours, convert_sim_time_to_human
-        
-        # Проверяем рабочие часы для агентов
-        if not is_work_hours(self.current_time):
-            human_time = convert_sim_time_to_human(self.current_time)
-            logger.info(json.dumps({
-                "event": "batch_actions_skipped",
-                "reason": "night_time",
-                "current_time": self.current_time,
-                "human_time": human_time,
-                "batch_size": len(new_actions_batch),
-                "message": "Агенты неактивны в ночное время (00:00-08:00)"
-            }, default=str))
-            return 0
         
         scheduled_count = 0
         
@@ -1336,6 +1309,9 @@ class SimulationEngine:
             agent_id = action_data["agent_id"]
             action_type = action_data["action_type"]
             timestamp = action_data["timestamp"]
+            agent = self.find_agent(agent_id)
+            if not agent or not agent.awake(timestamp):
+                continue  # к этому времени человек уже спит
             
             if action_type == "PublishPostAction":
                 # Проверяем что trigger_trend_id существует в активных трендах
@@ -1382,29 +1358,14 @@ class SimulationEngine:
         - Предотвращение концентрации событий
         - Рандомизацию для избежания синхронизации
         
-        ВАЖНО: Проверяет рабочие часы - агенты неактивны с 00:00 до 08:00.
-        
         Returns:
             Количество запланированных действий
         """
         from capsim.domain.events import PublishPostAction, PurchaseAction, SelfDevAction
-        from capsim.common.time_utils import is_work_hours, convert_sim_time_to_human
         import random
         
         # Не планируем новые действия если близко к времени окончания
         if self.end_time is not None and self.current_time >= (self.end_time - 5.0):
-            return 0
-        
-        # Проверяем рабочие часы для агентов
-        if not is_work_hours(self.current_time):
-            human_time = convert_sim_time_to_human(self.current_time)
-            logger.info(json.dumps({
-                "event": "uniform_agent_actions_skipped",
-                "reason": "night_time",
-                "current_time": self.current_time,
-                "human_time": human_time,
-                "message": "Агенты неактивны в ночное время (00:00-08:00)"
-            }, default=str))
             return 0
         
         scheduled_count = 0
@@ -1431,6 +1392,7 @@ class SimulationEngine:
             affinity_map=self.affinity_map
         )
         
+        short_day = self.short_day()
         # Планируем действия для агентов, которым пора действовать
         for agent in self.agents:
             # Базовые проверки
@@ -1463,10 +1425,12 @@ class SimulationEngine:
                 continue
             
             # Проверяем индивидуальное время следующего действия агента
-            # Утром все просыпаются вразнобой, а не хором в 08:00
             next_action_time = self._agent_next_action_time.setdefault(
                 agent.id, self.current_time + random.uniform(0.0, 60.0)
             )
+            if agent.routine and self.current_time >= next_action_time and not agent.awake(self.current_time):
+                next_action_time = schedule.first_action(agent.routine, self.current_time)
+                self._agent_next_action_time[agent.id] = next_action_time
             
             # Если время агента еще не пришло, пропускаем
             if self.current_time < next_action_time:
@@ -1477,7 +1441,7 @@ class SimulationEngine:
             if self.active_trends:
                 current_trend = max(self.active_trends.values(), key=lambda t: t.calculate_current_virality())
             
-            action_name = agent.decide_action_v18(current_trend, self.current_time)
+            action_name = agent.decide_action_v18(current_trend, self.current_time, short_day)
             
             if not action_name:
                 # Если агент не принял решение, планируем следующую попытку через 5-10 минут
@@ -1549,13 +1513,7 @@ class SimulationEngine:
             # Записываем событие в дневной план
             self._daily_scheduled_events[day_key].append(event_timestamp)
             
-            # Свободное время распределяется до полуночи; что не влезло, переносится на утро
-            minutes_left = 960.0 - self.current_time % 1440.0
-            next_action_interval = agent.minutes_to_next_action(minutes_left)
-            if next_action_interval >= minutes_left:
-                next_action_interval = minutes_left + 480.0 + random.uniform(0.0, 60.0)
-
-            self._agent_next_action_time[agent.id] = self.current_time + next_action_interval
+            self._agent_next_action_time[agent.id] = agent.next_action_time(self.current_time, short_day)
             
             # Обновляем метрики использования лимитов
             self._update_limit_usage_metrics(agent.id)
@@ -1566,7 +1524,7 @@ class SimulationEngine:
                 "action_name": action_name,
                 "timestamp": event_timestamp,
                 "next_action_time": self._agent_next_action_time[agent.id],
-                "interval": next_action_interval
+                "interval": self._agent_next_action_time[agent.id] - self.current_time
             }, default=str))
                     
         if scheduled_count > 0:
@@ -1739,259 +1697,6 @@ class SimulationEngine:
             "simulation_time": self.current_time
         }, default=str))
         
-    async def _schedule_agent_actions(self) -> int:
-        """
-        Планирует новые действия СУЩЕСТВУЮЩИХ агентов на основе v1.8 алгоритма принятия решений.
-        
-        ВАЖНО: НЕ создает новых агентов - только работает с уже созданными.
-        Вызывается периодически для пополнения очереди событий.
-        
-        ВАЖНО: Проверяет рабочие часы - агенты неактивны с 00:00 до 08:00.
-        
-        Returns:
-            Количество запланированных действий
-        """
-        from capsim.domain.events import PublishPostAction, PurchaseAction, SelfDevAction
-        from capsim.common.time_utils import is_work_hours, convert_sim_time_to_human
-        import random
-        
-        # ИСПРАВЛЕНИЕ: Не планируем новые действия если близко к времени окончания (5 минут буфер)
-        if self.end_time is not None and self.current_time >= (self.end_time - 5.0):
-            logger.info(json.dumps({
-                "event": "agent_actions_scheduling_stopped",
-                "reason": "approaching_simulation_end",
-                "current_time": self.current_time,
-                "end_time": self.end_time,
-                "time_remaining": self.end_time - self.current_time
-            }, default=str))
-            return 0
-        
-        # Проверяем рабочие часы для агентов
-        if not is_work_hours(self.current_time):
-            human_time = convert_sim_time_to_human(self.current_time)
-            logger.info(json.dumps({
-                "event": "agent_actions_skipped",
-                "reason": "night_time",
-                "current_time": self.current_time,
-                "human_time": human_time,
-                "message": "Агенты неактивны в ночное время (00:00-08:00)"
-            }, default=str))
-            return 0
-        
-        scheduled_count = 0
-        context = SimulationContext(
-            current_time=self.current_time,
-            active_trends=self.active_trends,
-            affinity_map=self.affinity_map
-        )
-        
-        # Инициализируем системы планирования если нужно
-        if not hasattr(self, '_agent_action_cooldowns'):
-            self._agent_action_cooldowns = {}
-        if not hasattr(self, '_agent_next_action_time'):
-            self._agent_next_action_time = {}
-        if not hasattr(self, '_daily_scheduled_events'):
-            self._daily_scheduled_events = {}
-        if not hasattr(self, '_action_type_counts'):
-            self._action_type_counts = {}
-        
-        # Работаем ТОЛЬКО с уже созданными агентами
-        eligible_agents = []
-        for agent in self.agents:
-            if agent.energy_level <= 0 or agent.time_budget <= 0:
-                continue
-                
-            # ИСПРАВЛЕНИЕ: Включаем проверку ежедневного лимита действий (43/день)
-            if not self._can_agent_act_today(agent.id):
-                continue
-                
-            # ИСПРАВЛЕНИЕ: Убираем cooldown для более активных агентов
-            # last_action_time = self._agent_action_cooldowns.get(agent.id, 0)
-            # if self.current_time - last_action_time < 10.0:  # Снижено с 15 до 10 минут
-            #     continue
-                
-            eligible_agents.append(agent)
-        
-        logger.info(json.dumps({
-            "event": "eligible_agents_found",
-            "eligible_count": len(eligible_agents),
-            "total_agents": len(self.agents)
-        }, default=str))
-        
-        # ИСПРАВЛЕНИЕ: Следуем ТЗ - максимум 43 действия/агента/день
-        # Рассчитываем доступные действия на основе времени симуляции
-        current_day = int(self.current_time // 1440)
-        day_start = current_day * 1440
-        day_end = min(day_start + 1440, self.end_time if self.end_time else float('inf'))
-        day_duration = day_end - day_start
-        
-        # Максимум действий на день для всех агентов
-        max_daily_actions = len(eligible_agents) * 43
-        
-        # Распределяем действия равномерно по времени дня
-        actions_per_minute = max_daily_actions / day_duration if day_duration > 0 else 0
-        
-        # Увеличиваем активность агентов для достижения 2-3 действий в час
-        max_actions_this_cycle = min(
-            len(eligible_agents),
-            max(1, int(len(eligible_agents) * 0.6)),  # Максимум 60% агентов за цикл
-            30  # Абсолютный максимум 30 действий за цикл
-        )
-        
-        selected_agents = random.sample(eligible_agents, min(max_actions_this_cycle, len(eligible_agents)))
-        
-        # Получаем текущий главный тренд для передачи в решения
-        current_trend = None
-        if self.active_trends:
-            # Берем тренд с наивысшей виральностью
-            current_trend = max(self.active_trends.values(), key=lambda t: t.calculate_current_virality())
-        
-        logger.info(json.dumps({
-            "event": "selected_agents_for_v18",
-            "selected_count": len(selected_agents),
-            "current_trend": str(current_trend.trend_id) if current_trend else None
-        }, default=str))
-        
-        for agent in selected_agents:
-            # v1.8: Используем новый алгоритм принятия решений
-            action_name = agent.decide_action_v18(current_trend, self.current_time)
-            
-            logger.info(json.dumps({
-                "event": "agent_decision_made",
-                "agent_id": str(agent.id),
-                "action_name": action_name,
-                "energy": agent.energy_level,
-                "time_budget": agent.time_budget,
-                "financial_capability": agent.financial_capability
-            }, default=str))
-            
-            if not action_name:
-                continue
-                
-            # ИСПРАВЛЕНИЕ: Создаем события напрямую вместо использования Action Factory
-            try:
-                # Добавляем небольшую задержку для предотвращения одновременных событий
-                delay = random.uniform(0.1, 2.0)
-                event_timestamp = self.current_time + delay
-                
-                if action_name == "Post":
-                    # Выбираем лучшую тему для поста
-                    best_topic = agent.choose_topic(self.affinity_map)
-                    
-                    # Создаем событие публикации поста
-                    post_event = PublishPostAction(
-                        agent_id=agent.id,
-                        topic=best_topic,
-                        timestamp=event_timestamp
-                    )
-                    
-                    # Добавляем событие в очередь
-                    self.add_event(post_event, EventPriority.AGENT_ACTION, event_timestamp)
-                    self._track_agent_daily_action(agent.id)
-                    scheduled_count += 1
-                    
-                    logger.debug(json.dumps({
-                        "event": "post_event_scheduled",
-                        "agent_id": str(agent.id),
-                        "topic": best_topic,
-                        "timestamp": event_timestamp,
-                        "profession": agent.profession
-                    }, default=str))
-            except Exception as e:
-                logger.error(json.dumps({
-                    "event": "v18_action_scheduling_error",
-                    "agent_id": str(agent.id),
-                    "action_name": action_name,
-                    "error": str(e)
-                }, default=str))
-                        
-        if scheduled_count > 0:
-            logger.info(json.dumps({
-                "event": "v18_agent_actions_scheduled",
-                "eligible_agents": len(eligible_agents),
-                "selected_agents": len(selected_agents),
-                "scheduled_count": scheduled_count,
-                "timestamp": self.current_time,
-                "current_trend": str(current_trend.trend_id) if current_trend else None
-            }, default=str))
-        
-        # ИСПРАВЛЕНИЕ: Отключаем дополнительный wellness планировщик
-        # Все действия теперь планируются только через основной планировщик
-        # scheduled_count += self._schedule_random_wellness()
-        
-        return scheduled_count
-
-    def _schedule_random_wellness(self) -> int:
-        """
-        Случайно планирует Purchase или SelfDev, чтобы обеспечить ≥1 действие/агент/сим-час.
-        
-        ВАЖНО: Проверяет рабочие часы - агенты неактивны с 00:00 до 08:00.
-        """
-        import random
-        from capsim.domain.events import PurchaseAction, SelfDevAction
-        from capsim.common.time_utils import is_work_hours, convert_sim_time_to_human
-        
-        # Проверяем рабочие часы для агентов
-        if not is_work_hours(self.current_time):
-            human_time = convert_sim_time_to_human(self.current_time)
-            logger.info(json.dumps({
-                "event": "wellness_actions_skipped",
-                "reason": "night_time",
-                "current_time": self.current_time,
-                "human_time": human_time,
-                "message": "Агенты неактивны в ночное время (00:00-08:00)"
-            }, default=str))
-            return 0
-
-        actions_planned = 0
-
-        if not self.agents:
-            return 0
-            
-        # ИСПРАВЛЕНИЕ: Не планируем wellness действия если близко к времени окончания
-        if self.end_time is not None and self.current_time >= (self.end_time - 30.0):
-            return 0
-
-        # Приблизимся к 10 % агентов каждый сим-час (60 минут).
-        # Метод вызывается раз в несколько минут, поэтому вероятность масштабируем.
-        prob = 1.0 / 60  # ≈0.0167 per minute (~1 действие/агент/час)
-
-        for agent in self.agents:
-            if random.random() > prob:
-                continue
-
-            # Выбор действия: если energy<3 → SelfDev, иначе Purchase L1-L3.
-            if agent.energy_level < 3.0:
-                # Создаем событие саморазвития
-                if agent.can_self_dev(self.current_time):
-                    delay = random.uniform(0.1, 1.5)
-                    event_timestamp = self.current_time + delay
-                    
-                    selfdev_event = SelfDevAction(
-                        agent_id=agent.id,
-                        timestamp=event_timestamp
-                    )
-                    
-                    self.add_event(selfdev_event, EventPriority.AGENT_ACTION, event_timestamp)
-                    actions_planned += 1
-            else:
-                # Создаем событие покупки
-                level = random.choice(["L1", "L2", "L3"])
-                if agent.can_purchase(self.current_time, level):
-                    delay = random.uniform(0.1, 1.5)
-                    event_timestamp = self.current_time + delay
-                    
-                    purchase_event = PurchaseAction(
-                        agent_id=agent.id,
-                        purchase_level=level,
-                        timestamp=event_timestamp
-                    )
-                    
-                    self.add_event(purchase_event, EventPriority.AGENT_ACTION, event_timestamp)
-                    actions_planned += 1
-
-        return actions_planned
-
     def add_event(self, event: BaseEvent, priority: int, timestamp: float) -> None:
         """
         Добавляет событие в приоритетную очередь.
