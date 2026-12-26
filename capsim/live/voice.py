@@ -6,8 +6,20 @@
 времени, чтобы подходить автору любого пола.
 """
 
+import json
 import random
-from typing import Dict, List, Optional
+from collections import Counter
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import yaml
+
+CONFIG = Path(__file__).resolve().parents[2] / "config"
+PHRASES_PATH = CONFIG / "phrases.json"
+_manners = yaml.safe_load((CONFIG / "manners.yaml").read_text(encoding="utf-8"))
+MANNERS: Dict[str, Dict[str, Any]] = _manners["MANNERS"]
+LIKES_WEIGHT: float = _manners["LIKES_WEIGHT"]
+ANY_TOPIC = "ANY"  # ответы на записи города годятся для любой темы
 
 NEWS: Dict[str, Dict[str, List[str]]] = {
     "ECONOMIC": {
@@ -160,12 +172,35 @@ CITY_REPLIES: Dict[tuple, List[str]] = {
 }
 
 
+def _load_phrases() -> Dict[str, Any]:
+    """Запас фраз по характерам; его пишет phrasebook.py. Без него хватит фраз из этого файла."""
+    return json.loads(PHRASES_PATH.read_text(encoding="utf-8")) if PHRASES_PATH.exists() else {}
+
+
+PHRASES = _load_phrases()
+
+
+def manner_of(agent_id: str, profession: str) -> str:
+    """Характер человека: у профессии есть любимые, но встретиться может любой."""
+    weights = [LIKES_WEIGHT if profession in spec["likes"] else 1 for spec in MANNERS.values()]
+    return random.Random(f"manner {agent_id}").choices(list(MANNERS), weights)[0]
+
+
+def _shelf(*path: str) -> List[str]:
+    found: Any = PHRASES
+    for part in path:
+        found = found.get(part, {})
+    return found or []
+
+
 def write_post(
     post_id: str,
     topic: str,
     sentiment: str,
     profession: str,
     reply_to: Optional[Dict[str, str]] = None,
+    manner: str = "",
+    said: Optional[Counter] = None,
 ) -> str:
     """
     Составляет текст поста.
@@ -173,17 +208,26 @@ def write_post(
     Args:
         post_id: Задаёт выбор фраз, поэтому один и тот же пост всегда звучит одинаково
         reply_to: {"name", "sentiment"} автора и поста, на который отвечают; имя None у города
+        manner: Характер автора из config/manners.yaml
+        said: Сколько раз фразы уже звучали; пока на полке есть свежие, повторов нет
     """
     rng = random.Random(post_id)
-    news = rng.choice(NEWS[topic][sentiment])
+    said = Counter() if said is None else said
+
+    def say(phrases: List[str]) -> str:
+        least = min(said[p] for p in phrases)
+        phrase = rng.choice([p for p in phrases if said[p] == least])
+        said[phrase] += 1
+        return phrase
 
     if reply_to:
-        phrases = REPLIES if reply_to["name"] else CITY_REPLIES
-        opening = rng.choice(phrases[reply_to["sentiment"], sentiment]).format(name=reply_to["name"])
-        if not reply_to["name"]:
-            return opening
-        return f"{opening} {news}" if rng.random() < 0.35 else opening
+        name, before = reply_to["name"], reply_to["sentiment"]
+        shelf = _shelf("replies", manner, topic if name else ANY_TOPIC, before, sentiment)
+        shelf = [p for p in shelf if name or "{name}" not in p]
+        return say(shelf or (REPLIES if name else CITY_REPLIES)[before, sentiment]).replace("{name}", name or "")
 
-    if rng.random() < 0.45:
-        return f"{news} {rng.choice(PROFESSION_VOICE[profession][sentiment])}"
+    news = say(_shelf("posts", manner, topic, sentiment) or NEWS[topic][sentiment])
+    if rng.random() < 0.25:
+        ending = say(_shelf("jobs", profession, sentiment) or PROFESSION_VOICE[profession][sentiment])
+        return f"{news} {ending}" + ("" if ending[-1] in ".!?…" else ".")
     return news

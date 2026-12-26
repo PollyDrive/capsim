@@ -47,8 +47,11 @@ h1{font-size:15px;font-weight:700;margin-inline-end:10px}
 .facts{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:14px;color:var(--soft)}
 .facts button{font-weight:600;color:var(--ink)}
 .Positive{color:var(--up)}.Negative{color:var(--down)}
-.city .face{border-radius:8px;background:var(--ink);color:var(--bg)}.city .text{font-weight:600}
-.thread{grid-column:2}.thread .post{border:0;border-top:1px solid var(--line);padding:12px 0}
+.city>.face{border-radius:8px;background:var(--ink);color:var(--bg)}.city>div>.text{font-weight:600}
+.thread{grid-column:1/-1}.thread .post{border:0;border-top:1px solid var(--line);padding:12px 0;margin-inline-start:calc(var(--depth)*20px)}
+.thread .post.here{background:var(--fill);border-radius:8px;padding:12px;margin-inline-end:-4px}
+#pins{border-bottom:1px solid var(--line);margin:0 -16px;padding:14px 16px 0;background:var(--fill)}#pins h2{margin:0;font-size:14px;font-weight:600;color:var(--soft)}
+#pins .post:last-child{border:0}#pins .quote,#pins .here{background:var(--bg)}
 #power{position:sticky;top:0;z-index:4;display:block;width:calc(100% + 32px);margin:0 -16px;padding:10px 16px;background:var(--bg);border-bottom:1px solid var(--line);line-height:1.35}
 #power:hover{background:var(--fill)}#power b,#power span{display:block}#power span{font-size:14px;color:var(--soft)}
 #hall section{margin-top:20px}#hall h3{margin-bottom:8px}#hall .state button{font-weight:600}#hall .state button:hover{text-decoration:underline;text-underline-offset:3px}
@@ -146,6 +149,7 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
 </header>
 <section id="flow" aria-label="Лента" tabindex="-1">
   <button id="power" aria-controls="hall" hidden></button>
+  <section id="pins" aria-label="Сейчас обсуждают" hidden></section>
   <button id="fresh" class="btn main" hidden></button>
   <div id="feed"></div>
   <p class="empty" id="empty">Здесь появятся посты, как только люди начнут писать.</p>
@@ -197,7 +201,10 @@ const VIRTUES = {education:'Учится новому',sport:'Занимаетс
 const MAX_POSTS = 600, MAX_SHOWN = 120;
 
 let agents = new Map(), posts = [], byId = new Map(), waiting = [], topic = null, person = null, clock = {}, socket;
-const cards = new Map();
+const cards = new Map(), pinCards = new Map(), openThreads = new Map();
+let pins = [];
+const find = id => byId.get(id) ?? pins.find(p => p.id === id);
+const recount = id => { cards.get(id)?.count(); pinCards.get(id)?.count(); };
 let places = {}, where = {}, asleep = new Set();
 const HINT = 'Нажмите на человека, чтобы узнать о нём больше';
 const city = makeCity($('city'), {
@@ -236,40 +243,65 @@ function face(agent) {
   return e;
 }
 
+// nested: пост внутри открытой ветки, у него глубина вместо цитаты
 function card(post, nested) {
   const agent = agents.get(post.author_id);
   const remove = post.god && post.city === 'news' && you.owner && !post.removed && !nested ? h('button', {textContent: 'Убрать новость', onclick: () => send({command: 'remove', value: post.id})}) : null;
   const thread = h('div', {className: 'thread', hidden: true});
-  const replies = h('button', {onclick: () => toggleThread(post, thread)});
+  const replies = h('button', {onclick: () => toggleThread(post, thread, replies)});
+  replies.setAttribute('aria-expanded', 'false');
   const reach = h('span'), touched = h('span');
   const body = h('div', {},
     h('div', {className: 'by'},
       agent ? h('button', {textContent: agent.name, onclick: () => openPerson(agent.id)}) : h('b', {textContent: 'Город'}),
       h('span', {textContent: agent ? JOBS[agent.profession][0] + (post.purpose ? `, ${SPEECH[post.purpose]}` : '') : CITY[post.city] + (post.god ? `, от бога: ${post.god.name}` : '')}),
+      nested && post.depth > 1 ? h('span', {textContent: `→ ${nameOf(post.parent.author_id)}`}) : null,
       h('time', {textContent: post.clock})),
     post.parent && !nested ? h('div', {className: 'quote', textContent: `↳ ${nameOf(post.parent.author_id)}: ${post.parent.text}`}) : null,
     h('p', {className: 'text', textContent: post.text}),
     h('div', {className: 'facts'},
       h('span', {textContent: TOPICS[post.topic]}),
       h('span', {className: post.sentiment, textContent: TONE[post.sentiment]}),
-      reach, touched, replies, remove));
+      reach, touched, nested ? null : replies, remove));
   const root = h('article', {className: agent ? 'post' : 'post city'}, face(agent), body, thread);
   root.count = () => {
     reach.textContent = post.read ? `прочитали ${post.read}` : 'ещё не читали';
     touched.textContent = post.touched ? `задело ${post.touched}` : '';
     touched.hidden = !post.touched;
-    replies.textContent = `${post.replies} ${plural(post.replies, 'ответ', 'ответа', 'ответов')}`;
-    replies.hidden = !post.replies;
+    replies.textContent = post.parent ? 'Вся ветка' : `${post.thread} ${plural(post.thread, 'ответ', 'ответа', 'ответов')}`;
+    replies.hidden = !post.parent && !post.thread;
   };
   root.count();
   return root;
 }
 
-async function toggleThread(post, thread) {
+const DEEPEST = 3;  // дальше ветка идёт ровно, чтобы текст не сжимался
+async function toggleThread(post, thread, button) {
   thread.hidden = !thread.hidden;
-  if (thread.hidden) return;
-  const answer = await fetch(`/api/posts/${post.id}/replies`);
-  if (answer.ok) thread.replaceChildren(...(await answer.json()).map(p => card(p, true)));
+  button.setAttribute('aria-expanded', !thread.hidden);
+  if (thread.hidden) { openThreads.delete(thread); return; }
+  openThreads.set(thread, post);
+  await fillThread(post, thread);
+}
+async function fillThread(post, thread) {
+  const answer = await fetch(`/api/posts/${post.id}/thread`);
+  if (!answer.ok) return;
+  const whole = await answer.json(), own = !post.parent;  // начало ветки уже видно в самой карточке
+  thread.replaceChildren(...whole.slice(own ? 1 : 0).map(p => {
+    const e = card(p, true);
+    e.style.setProperty('--depth', Math.min(own ? p.depth - 1 : p.depth, DEEPEST));
+    if (p.id === post.id) e.classList.add('here');
+    return e;
+  }));
+}
+
+function drawPins() {
+  const box = $('pins'), shown = pins.filter(fits);
+  for (const id of [...pinCards.keys()]) if (!shown.some(p => p.id === id)) pinCards.delete(id);
+  for (const p of shown) if (!pinCards.has(p.id)) pinCards.set(p.id, card(p));
+  box.hidden = !shown.length;
+  box.replaceChildren(h('h2', {textContent: 'Сейчас обсуждают'}), ...shown.map(p => pinCards.get(p.id)));
+  cards.forEach((e, id) => { e.hidden = pinCards.has(id); });
 }
 
 const fits = post => !topic || post.topic === topic;
@@ -277,16 +309,18 @@ function show(post, animate) {
   const e = card(post);
   if (animate) e.classList.add('in');
   cards.set(post.id, e);
+  e.hidden = pinCards.has(post.id);
   $('feed').prepend(e);
   $('empty').hidden = true;
   while ($('feed').childElementCount > MAX_SHOWN) $('feed').lastElementChild.remove();
 }
 function redraw() {
-  cards.clear(); waiting = [];
+  cards.clear(); pinCards.clear(); openThreads.clear(); waiting = [];
   $('feed').replaceChildren();
   $('empty').hidden = false;
   $('empty').textContent = topic ? 'По этой теме пока никто не писал.' : 'Здесь появятся посты, как только люди начнут писать.';
   posts.filter(fits).slice(-MAX_SHOWN).forEach(p => show(p));
+  drawPins();
   drawFresh();
 }
 function drawFresh() {
@@ -302,12 +336,12 @@ const flow = $('flow'), atTop = () => flow.scrollTop < 40;
 $('fresh').onclick = () => { flush(); flow.scrollTop = 0; };
 flow.addEventListener('scroll', () => { if (atTop() && waiting.length) flush(); }, {passive: true});
 
-function addPost(post) {
+function addPost(post, above) {
   city.say(post);
   posts.push(post); byId.set(post.id, post);
   if (posts.length > MAX_POSTS) { const old = posts.shift(); byId.delete(old.id); cards.delete(old.id); }
-  const parent = post.parent && byId.get(post.parent.id);
-  if (parent) { parent.replies = post.parent.replies; cards.get(parent.id)?.count(); }
+  for (const a of above) { const p = find(a.id); if (p) { Object.assign(p, a); recount(a.id); } }
+  openThreads.forEach((opened, thread) => { if (!thread.isConnected) openThreads.delete(thread); else if (opened.root === post.root) fillThread(opened, thread); });
   if (!fits(post)) return;
   // Читателя, ушедшего вниз по ленте, новые посты не сдвигают
   if (atTop()) show(post, true); else { waiting.push(post); drawFresh(); }
@@ -542,7 +576,7 @@ async function drawPerson() {
     .map(([n, d]) => `${n.toLowerCase()} ${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(2).replace('.', ',')}`).join(', ');
   $('who').replaceChildren(
     h('div', {className: 'top'}, face(p),
-      h('div', {}, h('h2', {textContent: p.name}), h('small', {className: 'soft', textContent: `${JOBS[p.profession][0]}, ${places[where[p.id]]}, ${p.posts} ${plural(p.posts, 'пост', 'поста', 'постов')}`})),
+      h('div', {}, h('h2', {textContent: p.name}), h('small', {className: 'soft', textContent: `${JOBS[p.profession][0]}, ${p.manner.toLowerCase()}, ${places[where[p.id]]}, ${p.posts} ${plural(p.posts, 'пост', 'поста', 'постов')}`})),
       shut(closePerson)),
     h('p', {className: 'soft routine', textContent: routine(p)}),
     p.politics ? h('p', {className: 'soft routine', textContent: `Взгляды: «${camps[p.politics.camp]}»${hall?.mayor?.id === p.id ? '. Мэр города' : hall?.mayor ? `. Мэру ${p.politics.trust >= 0 ? 'доверяет' : 'не доверяет'}` : ''}`}) : '',
@@ -631,11 +665,12 @@ const handle = {
   },
   gods(m) { present = m; drawGodLine(); drawGods(); },
   notice(m) { notice(m.text); },
-  removed(m) { for (const p of posts) { if (p.id === m.id) { p.text = m.text; p.removed = true; } if (p.parent?.id === m.id) p.parent.text = m.text; } redraw(); drawHall(); },
+  removed(m) { for (const p of new Set([...posts, ...pins])) { if (p.id === m.id) { p.text = m.text; p.removed = true; } if (p.parent?.id === m.id) p.parent.text = m.text; } redraw(); drawHall(); },
   snapshot(m) {
     agents = new Map(m.agents.map(a => [a.id, a]));
     const reborn = clock.season && (clock.status !== 'running' || clock.season.number !== m.clock.season.number) && m.clock.status === 'running';
     posts = m.posts; byId = new Map(posts.map(p => [p.id, p])); clock = m.clock;
+    pins = m.pins.map(p => byId.get(p.id) ?? p);
     places = m.places; where = m.where; asleep = new Set(m.asleep);
     city.load(m.agents, where); city.sleep(asleep);
     if (person && !agents.has(person)) closePerson();
@@ -655,19 +690,31 @@ const handle = {
     if (ended) { if (!$('season').hidden) drawSeason(); else if ($('side').hidden && $('laws').hidden && $('news').hidden) openSeason(); }
   },
   settings(m) { settings = m.settings; if (tab === 'mechanics' && !$('setup').matches(':has(input:active)')) { const id = document.activeElement?.id; drawSetup(); if (id && !$('setup').hidden) $(id)?.focus({preventScroll: true}); } },
-  post(m) { addPost(m.post); if (m.post.city) drawHall(); },
+  post(m) { addPost(m.post, m.above); if (m.post.city) drawHall(); },
+  pins(m) { pins = m.posts.map(p => byId.get(p.id) ?? p); drawPins(); },
   hall(m) { hall = m.hall; drawPower(); },
   move(m) { Object.assign(where, m.to); city.move(m.to); },
   sleep(m) { asleep = new Set(m.asleep); city.sleep(asleep); },
-  reach(m) { const p = byId.get(m.id); if (p) { city.touch(p, m.who); p.read = m.read; p.touched = m.touched; cards.get(m.id)?.count(); } },
+  reach(m) { const p = find(m.id); if (p) { city.touch(p, m.who); p.read = m.read; p.touched = m.touched; recount(m.id); } },
 };
 // Вход мог закончиться: тогда вместо страницы сервер отправляет к паролю
 async function reconnect() {
   const answer = await fetch('/', {redirect: 'manual'}).catch(() => null);
   if (answer?.type === 'opaqueredirect') location.reload(); else connect();
 }
+// Claude пишет за деньги, поэтому сервер ждёт подтверждений, что страницу видно и перед ней кто-то есть
+const IDLE_MS = 5 * 60e3, REPORT_MS = 45e3;
+let lastTouch = 0, reported = false;  // сама открытая страница ещё не значит, что её смотрят
+const attentive = () => !document.hidden && Date.now() - lastTouch < IDLE_MS;
+function report() { const value = attentive(); if (value || reported) send({command: 'watching', value}); reported = value; }
+for (const what of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'])
+  addEventListener(what, e => { if (!e.isTrusted) return; lastTouch = Date.now(); if (!reported) report(); }, {passive: true, capture: true});
+document.addEventListener('visibilitychange', report);
+setInterval(report, REPORT_MS);
+
 function connect() {
   socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  socket.onopen = report;
   socket.onmessage = e => JSON.parse(e.data).forEach(m => handle[m.kind](m));
   socket.onclose = () => { $('note').textContent = 'Связь с миром потеряна, подключаюсь снова'; setTimeout(reconnect, 1500); };
 }

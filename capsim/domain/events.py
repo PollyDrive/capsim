@@ -212,6 +212,8 @@ class PublishPostAction(BaseEvent):
         new_trend.speech, new_trend.purpose = self.speech, self.purpose
         
         new_trend.posted_at = self.timestamp
+        if parent and parent.originator_id != self.agent_id:
+            new_trend.answers_to = parent.originator_id
         # Добавить тренд в активные тренды
         engine.active_trends[str(new_trend.trend_id)] = new_trend
         self.created_trend = new_trend
@@ -1039,6 +1041,8 @@ class TrendInfluenceEvent(BaseEvent):
                 response_probability = (
                     trend.calculate_current_virality() / 5.0 * agent.social_status / 5.0 * likeliness_to_respond
                 ) / 2.0 # Дополнительно делим на 2
+                if trend.answers_to == agent.id:
+                    response_probability *= MECHANICS["FEED"]["reply_back"]
                 
                 if (random.random() < response_probability and 
                     agent.energy_level >= 0.3 and  # ИСПРАВЛЕНИЕ: Еще больше снижаем требования к энергии

@@ -61,10 +61,13 @@ def show(agents: List["Person"], trend: Trend) -> List["Person"]:
     others = [a for a in agents if a.id != trend.originator_id]
     if trend.coverage_level == CoverageLevel.HIGH.value:
         return others
+    # Ответ всегда доходит до того, кому он написан
+    addressee = [a for a in others if a.id == trend.answers_to]
+    others = [a for a in others if a.id != trend.answers_to]
     if trend.coverage_level == CoverageLevel.LOW.value:
-        return [a for a in others if trend.originator_id in a.circle]
+        return addressee + [a for a in others if trend.originator_id in a.circle]
     size = int(len(agents) * trend.get_coverage_factor())
-    return _pick(others, [relevance(a, trend) for a in others], size)
+    return addressee + _pick(others, [relevance(a, trend) for a in others], size)
 
 
 def leisure(reader: "Person", timestamp: float) -> float:
@@ -83,8 +86,8 @@ def notices(reader: "Person", trend: Trend, timestamp: float) -> bool:
     spec = MECHANICS["FEED"]
     if reader.time_budget < spec["read_cost"]:
         return False
-    if trend.originator_id is None:
-        return True  # новость города не пропускают
+    if trend.originator_id is None or trend.answers_to == reader.id:
+        return True  # новость города и ответ себе не пропускают
     appeal = spec["appeal"] * (0.5 + trend.calculate_current_virality() / 5.0)
     if reader.doing(timestamp) == WORK and reader.profession not in MECHANICS["WORK"]["online"]:
         appeal *= MECHANICS["WORK"]["posting"]

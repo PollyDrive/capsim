@@ -70,9 +70,9 @@ def create_app(world: World, password_hash: Optional[str] = None,
             raise HTTPException(404, "agent not found")
         return profile
 
-    @app.get("/api/posts/{post_id}/replies")
-    async def replies(post_id: str) -> List[Dict[str, Any]]:
-        return world.replies(post_id)
+    @app.get("/api/posts/{post_id}/thread")
+    async def thread(post_id: str) -> List[Dict[str, Any]]:
+        return world.thread(post_id)
 
     @app.get("/api/season")
     async def season() -> Dict[str, Any]:
@@ -92,7 +92,10 @@ def create_app(world: World, password_hash: Optional[str] = None,
             while True:
                 message = await socket.receive_json()
                 try:
-                    await _control(world, visitor, message)
+                    if isinstance(message, dict) and message.get("command") == "watching":
+                        world.watch(viewer, message.get("value") is True)
+                    else:
+                        await _control(world, visitor, message)
                 except Refusal as reason:
                     world.tell(viewer, {"kind": "notice", "text": str(reason)})
         except WebSocketDisconnect:

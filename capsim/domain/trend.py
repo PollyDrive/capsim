@@ -70,6 +70,7 @@ class Trend:
     simulation_id: UUID = field(default_factory=uuid4)
     posted_at: Optional[float] = None  # минута симуляции, когда пост вышел
     reply_boost: float = 1.0  # во сколько раз охотнее на него отвечают
+    answers_to: Optional[UUID] = None  # кому отвечает этот пост
 
     # ------------------------------
     # Dataclass hooks / validation

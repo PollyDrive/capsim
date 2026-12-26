@@ -61,6 +61,16 @@ def test_low_coverage_reaches_only_the_circle():
     assert show([author, friend, stranger], post(author, "High")) == [friend, stranger]
 
 
+def test_answer_always_reaches_the_one_it_is_for():
+    author, asker, stranger = person(), person(science=0.0), person()
+    answer = post(author, "Low")
+    answer.answers_to = asker.id
+    assert show([author, asker, stranger], answer) == [asker]
+    assert notices(asker, answer, MORNING)
+    answer.coverage_level = "Middle"
+    assert show([author, asker, stranger], answer)[0] is asker
+
+
 def test_algorithm_prefers_interested_people():
     author, keen, cold = person(), [person(4.8) for _ in range(30)], [person(0.5) for _ in range(30)]
     shown = show([author, *keen, *cold], post(author))

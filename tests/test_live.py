@@ -3,6 +3,7 @@
 import asyncio
 import json
 import time
+from collections import Counter
 from types import SimpleNamespace
 
 import pytest
@@ -11,8 +12,9 @@ from starlette.websockets import WebSocketDisconnect
 
 from capsim.common.topic_mapping import get_all_topic_codes
 from capsim.live.app import create_app
-from capsim.live.storyteller import Storyteller
-from capsim.live.voice import NEWS, PROFESSION_VOICE, REPLIES, write_post
+from capsim.live.storyteller import Purse, Storyteller
+from capsim.live.pins import HALF_LIFE_MIN, PIN_FROM, Pins
+from capsim.live.voice import MANNERS, NEWS, PHRASES, PROFESSION_VOICE, REPLIES, manner_of, write_post
 from capsim.live.world import SPEEDS, World
 
 
@@ -140,7 +142,7 @@ def test_people_answer_city_news():
                 x["kind"] == "post" and x["post"]["parent"] and x["post"]["parent"]["author_id"] is None for x in m))
             answer = next(x["post"] for x in seen if x["kind"] == "post" and x["post"]["parent"]
                           and x["post"]["parent"]["author_id"] is None)
-            assert client.get(f"/api/posts/{answer['parent']['id']}/replies").json()
+            assert client.get(f"/api/posts/{answer['parent']['id']}/thread").json()[1:]
 
 
 @pytest.mark.parametrize("message", [
@@ -175,52 +177,151 @@ class FakeClaude:
         answer = self.reply(posts)
         if isinstance(answer, Exception):
             raise answer
-        return SimpleNamespace(stop_reason="end_turn", content=[
+        return SimpleNamespace(stop_reason="end_turn", usage=SimpleNamespace(input_tokens=1000, output_tokens=200), content=[
             SimpleNamespace(type="text", text=json.dumps({"posts": answer}))])
 
 
-def test_claude_writes_posts_in_order_and_journal_keeps_words(tmp_path):
+PRICE = 1000 * 0.1e-6 + 200 * 0.5e-6  # один ответ FakeClaude
+
+
+def test_claude_writes_replies_in_order_and_journal_keeps_words(tmp_path):
     claude = FakeClaude()
-    world = World(agents=30, days=1, journal_dir=tmp_path, storyteller=Storyteller(limit=8, client=claude))
+    world = World(agents=50, days=1, journal_dir=tmp_path, storyteller=Storyteller(client=claude))
     with TestClient(create_app(world)) as client:
         with client.websocket_connect("/ws") as socket:
             socket.receive_json()
+            socket.send_json({"command": "watching", "value": True})
             socket.send_json({"command": "speed", "value": SPEEDS[2]})
-            seen = _collect(socket, lambda m: sum(x["kind"] == "post" for x in m) >= 14, seconds=20)
+            seen = _collect(socket, lambda m: sum(x["kind"] == "post" and x["post"]["by_claude"] for x in m) >= 3, seconds=40)
     posts = [x["post"] for x in seen if x["kind"] == "post"]
     assert [p["seq"] for p in posts] == sorted(p["seq"] for p in posts)
     written = [p for p in posts if p["by_claude"]]
-    assert len(written) == 8 and all(p["text"].startswith("слова ") for p in written)
-    assert sum(len(json.loads(r["messages"][0]["content"])["написать"]) for r in claude.requests) == 8
+    assert all(p["parent"] and p["text"].startswith("слова ") for p in written)
+    briefs = [b for r in claude.requests for b in json.loads(r["messages"][0]["content"])["написать"]]
+    assert all(b["характер"] and b["отвечает_на"] for b in briefs)
     records = [json.loads(line) for line in next(tmp_path.glob("*.jsonl")).read_text(encoding="utf-8").splitlines()]
-    assert {r["post_id"] for r in records if r["type"] == "text"} == {p["id"] for p in written}
+    assert {r["post_id"] for r in records if r["type"] == "text"} >= {p["id"] for p in written}
 
 
 def test_claude_is_not_called_while_nobody_watches():
     async def until(ready):
-        async with asyncio.timeout(20):
+        async with asyncio.timeout(40):
             while not ready():
                 await asyncio.sleep(0.02)
 
     async def scenario():
         claude = FakeClaude()
-        world = World(agents=30, days=1, storyteller=Storyteller(limit=1000, client=claude))
-        world.set_speed(SPEEDS[2])
+        world = World(agents=50, days=1, storyteller=Storyteller(client=claude))
+        replies = lambda: sum(p["parent"] is not None for p in world.posts.values())
+        world.set_speed(SPEEDS[3])
         await world.start()
         try:
-            await until(lambda: len(world.posts) >= 5)
+            viewer = world.join()  # вкладка открыта, но человека перед ней нет
+            await until(lambda: replies() >= 3)
             assert not claude.requests and not world._waiting
 
-            viewer = world.join()
+            world.set_speed(SPEEDS[2])
+            world.watch(viewer, True)
             await until(lambda: any(p["by_claude"] for p in world.posts.values()))
 
-            world.leave(viewer)
-            asked, known = len(claude.requests), len(world.posts)
-            await until(lambda: len(world.posts) >= known + 5)
+            world._watching[viewer] = time.monotonic()  # страница давно молчит
+            await asyncio.sleep(0.1)
+            asked, known = len(claude.requests), replies()
+            world.set_speed(SPEEDS[3])
+            await until(lambda: replies() >= known + 3)
             assert len(claude.requests) == asked and world.status == "running"
         finally:
             await world.stop()
     asyncio.run(scenario())
+
+
+def test_season_spending_never_exceeds_the_limit(tmp_path):
+    path = tmp_path / "spending.json"
+
+    async def scenario():
+        claude = FakeClaude()
+        teller = Storyteller(Purse(0.01, path), client=claude)
+        teller.begin(3)
+        for _ in range(100):
+            await teller.write({}, [{"автор": "А"}])
+        assert not teller.active and 0 < teller.purse.spent <= 0.01
+        assert teller.purse.spent == pytest.approx(len(claude.requests) * PRICE)
+
+        # Перезапуск сервера и новый мир в том же сезоне денег не добавляют
+        again = Storyteller(Purse(0.01, path), client=claude)
+        again.begin(3)
+        assert again.purse.spent == pytest.approx(teller.purse.spent)
+        again.begin(4)
+        assert again.purse.spent == 0 and again.active
+    asyncio.run(scenario())
+
+
+def test_lost_answer_is_counted_as_paid(tmp_path):
+    async def scenario():
+        slow = Storyteller(Purse(0.01), client=FakeClaude(lambda posts: TimeoutError()))
+        await slow.write({}, [{"автор": "А"}])
+        assert slow.purse.spent > 0.001
+        refusal = RuntimeError("no")
+        refusal.status_code = 429
+        refused = Storyteller(Purse(0.01), client=FakeClaude(lambda posts: refusal))
+        await refused.write({}, [{"автор": "А"}])
+        assert refused.purse.spent == pytest.approx(0)
+    asyncio.run(scenario())
+    broken = tmp_path / "spending.json"
+    broken.write_text("{")
+    purse = Purse(0.2, broken)
+    purse.begin(1)
+    assert purse.left == 0
+
+
+# --- характеры, ветки и закреплённое ----------------------------------------
+
+
+def test_every_manner_has_phrases_of_its_own():
+    for manner in MANNERS:
+        for topic in get_all_topic_codes():
+            for tone in ("Positive", "Negative"):
+                assert len(PHRASES["posts"][manner][topic][tone]) >= 20
+                assert all(len(PHRASES["replies"][manner][topic][before][tone]) >= 8 for before in ("Positive", "Negative"))
+    assert {manner_of(str(i), "Doctor") for i in range(200)} == set(MANNERS)
+    assert manner_of("a", "Doctor") == manner_of("a", "Doctor")
+
+
+def test_phrases_do_not_repeat_while_there_are_fresh_ones():
+    said = Counter()
+    shelf = PHRASES["replies"]["dry"]["SPORT"]["Positive"]["Negative"]
+    texts = [write_post(str(i), "SPORT", "Negative", "Worker", {"name": "Анна", "sentiment": "Positive"}, "dry", said)
+             for i in range(len(shelf))]
+    assert len(set(texts)) == len(shelf) and not any("{" in t for t in texts)
+    assert "{" not in write_post("x", "SPORT", "Negative", "Worker", {"name": None, "sentiment": "Positive"}, "dry", said)
+
+
+def test_pins_hold_hot_threads_and_let_them_go():
+    pins = Pins()
+    pins.warm("quiet", PIN_FROM * 50 / 2, 0)
+    pins.warm("hot", PIN_FROM * 50, 0)
+    assert pins.refresh(0, 50) and pins.pinned == ["hot"]
+    assert not pins.refresh(HALF_LIFE_MIN, 50) and pins.pinned == ["hot"]
+    assert pins.refresh(HALF_LIFE_MIN * 1.3, 50) and pins.pinned == []
+    for n in range(5):
+        pins.warm(str(n), PIN_FROM * 50 + n, 1000)
+    pins.refresh(1000, 50)
+    assert pins.pinned == ["4", "3", "2"]
+
+
+def test_thread_is_shown_whole():
+    world = World(agents=5, days=1)
+
+    def add(post_id, parent=None):
+        root = world.posts[parent]["root"] if parent else post_id
+        world.posts[post_id] = {"id": post_id, "root": root, "parent": {"id": parent} if parent else None}
+
+    for post_id, parent in (("a", None), ("other", None), ("b", "a"), ("c", "a"), ("d", "b"), ("e", "d")):
+        add(post_id, parent)
+    whole = [("a", 0), ("b", 1), ("d", 2), ("e", 3), ("c", 1)]
+    assert [(p["id"], p["depth"]) for p in world.thread("a")] == whole
+    assert [(p["id"], p["depth"]) for p in world.thread("e")] == whole
+    assert world.thread("nope") == []
 
 
 def test_storyteller_survives_bad_answers_and_gives_up_without_access():

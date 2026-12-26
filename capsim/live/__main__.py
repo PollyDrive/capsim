@@ -7,10 +7,11 @@ from pathlib import Path
 
 import structlog
 import uvicorn
+from dotenv import dotenv_values
 
 from .app import create_app
 from .auth import HASH_VARIABLE, OWNER_HASH_VARIABLE
-from .storyteller import DEFAULT_MODEL, Storyteller
+from .storyteller import DEFAULT_MODEL, OPENCODE_KEY, PRICES, SEASON_LIMIT, Purse, Storyteller
 from .world import World
 
 
@@ -29,9 +30,9 @@ def main() -> None:
     parser.add_argument("--keep-journals", type=int, help="сколько последних записей хранить (по умолчанию все)")
     parser.add_argument("--journal-dir", type=Path, default=Path("journals"))
     parser.add_argument("--new", action="store_true", help="начать новый мир, а не продолжить сохранённый")
-    parser.add_argument("--claude", action="store_true", help="тексты постов пишет Claude (платные запросы к API)")
-    parser.add_argument("--claude-model", default=DEFAULT_MODEL)
-    parser.add_argument("--claude-posts", type=int, default=300, help="сколько постов за запуск отдать Claude")
+    parser.add_argument("--claude", action="store_true", help="ответы в ветках пишет Claude (платные запросы, только пока город смотрят)")
+    parser.add_argument("--claude-model", default=DEFAULT_MODEL, choices=PRICES)
+    parser.add_argument("--claude-limit", type=float, default=SEASON_LIMIT, help="сколько долларов можно потратить за сезон")
     parser.add_argument("--settings", type=Path, default=Path("journals/settings.json"),
                         help="куда сохранять настройки, изменённые на экране")
     args = parser.parse_args()
@@ -49,8 +50,11 @@ def main() -> None:
 
     storyteller = None
     if args.claude:
+        key = dotenv_values(".env").get(OPENCODE_KEY)
+        if key:
+            os.environ.setdefault(OPENCODE_KEY, key)
         try:
-            storyteller = Storyteller(args.claude_posts, args.claude_model)
+            storyteller = Storyteller(Purse(args.claude_limit, args.journal_dir / "spending.json"), args.claude_model)
         except ImportError:
             parser.error('для --claude нужен пакет: uv pip install --python venv/bin/python "anthropic>=1.5"')
 

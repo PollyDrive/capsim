@@ -3,10 +3,10 @@
 import asyncio
 import logging
 import time
-from collections import deque
+from collections import Counter, deque
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Optional, Set
+from typing import Any, Deque, Dict, Iterator, List, Optional, Set
 
 from ..common.topic_mapping import get_all_topic_codes
 from ..common.time_utils import convert_sim_time_to_human, get_simulation_day
@@ -18,11 +18,12 @@ from ..engine.journal import Journal
 from ..engine.simulation_engine import SimulationEngine
 from . import save
 from .gods import OWNER, Gods, Refusal, Visitor
+from .pins import REPLY_HEAT, Pins
 from .season import BREAK_SEC, DAY_MIN, KARMA, Chronicle, Seasons
 from .storyteller import MAX_BATCH, Storyteller
 from .town import ERRAND_MIN, PLACES, Errand, Habits, errand_place, habits, whereabouts
 from .tuning import Tuning
-from .voice import write_post
+from .voice import MANNERS, manner_of, write_post
 
 logger = logging.getLogger(__name__)
 
@@ -39,12 +40,15 @@ SAVE_PERIOD_SEC = 30.0
 SAVE_SHARE = 0.005  # на время сохранения мир замирает: большие миры сохраняются реже
 # Из чего состоит мир: всё это переживает перезапуск сервера вместе с движком
 SAVED = ("agents", "posts", "timelines", "where", "asleep", "_habits", "_errands", "authors", "_slots", "hall",
-         "now", "status", "_waiting", "chronicle", "break_left", "speed")
+         "now", "status", "_waiting", "chronicle", "break_left", "speed", "said", "pins")
 REMOVED_TEXT = "Хозяин мира убрал эту новость."
 
 # Claude не успевает за быстрым временем: что не влезло в очередь, говорит готовыми фразами
 MAX_WAITING_POSTS = 2 * MAX_BATCH
 RECENT_POSTS_FOR_CLAUDE = 12
+THREAD_FOR_CLAUDE = 3
+# Страница подтверждает, что перед ней живой человек; замолчала, значит, никого нет
+WATCH_SEC = 90.0
 
 TOPIC_NAMES = {
     "ECONOMIC": "экономика", "HEALTH": "здоровье", "SPIRITUAL": "духовное", "CONSPIRACY": "заговоры и странности",
@@ -83,6 +87,7 @@ class World:
         self._playing = asyncio.Event()
         self._playing.set()
         self._viewers: Dict[asyncio.Queue, Visitor] = {}
+        self._watching: Dict[asyncio.Queue, float] = {}  # до какого времени зритель считается живым
         self._restarting = asyncio.Lock()
         self._tasks: List[asyncio.Task] = []
         self._keeper: Optional[asyncio.Task] = None
@@ -103,6 +108,8 @@ class World:
         self.now = 0.0
         self.status = "running"
         self.chronicle = Chronicle()
+        self.said: Counter = Counter()  # какие готовые фразы уже звучали
+        self.pins = Pins()
         self.break_left = BREAK_SEC  # сколько секунд до нового мира, когда этот закончится
         self._sleep_debt = 0.0
         self._journal: Optional[Journal] = None
@@ -152,6 +159,7 @@ class World:
         if self.status == "running":
             self._tasks.append(asyncio.create_task(self._run(self._engine)))
         if self.storyteller:
+            self.storyteller.begin(self._season_number())
             self._tasks.append(asyncio.create_task(self._tell()))
 
     async def _halt(self) -> None:
@@ -371,6 +379,7 @@ class World:
                 shown.update(text=REMOVED_TEXT, removed=True)
             elif shown["parent"] and shown["parent"]["id"] == post_id:
                 shown["parent"]["text"] = REMOVED_TEXT
+        self.pins.drop(post_id)
         self.end_condition(self._slots.get(post_id))
         self._broadcast({"kind": "removed", "id": post_id, "text": REMOVED_TEXT})
 
@@ -431,7 +440,7 @@ class World:
             self._broadcast({"kind": "hall", "hall": self.hall})
         if record["type"] == "start":
             for number, agent in enumerate(record["agents"]):
-                self.agents[agent["id"]] = {**agent, "posts": 0}
+                self.agents[agent["id"]] = {**agent, "posts": 0, "manner": manner_of(agent["id"], agent["profession"])}
                 self.timelines[agent["id"]] = deque(maxlen=TIMELINE_LENGTH)
                 self._habits[agent["id"]] = habits(number, agent)
                 self.where[agent["id"]] = self._habits[agent["id"]].home
@@ -484,7 +493,8 @@ class World:
             "topic": raw["topic"],
             "sentiment": raw["sentiment"],
             "text": city["text"] if city else raw.get("text") or write_post(
-                raw["id"], raw["topic"], raw["sentiment"], author["profession"], reply_to),
+                raw["id"], raw["topic"], raw["sentiment"], author["profession"], reply_to,
+                author["manner"], self.said),
             "purpose": raw.get("purpose"),
             "by_claude": False,
             "parent": {
@@ -495,29 +505,51 @@ class World:
             "read": 0,
             "touched": 0,
             "replies": 0,
+            "root": parent["root"] if parent else raw["id"],
+            "thread": 0,  # сколько ответов во всей ветке под постом
         }
         self.posts[post["id"]] = post
+        if parent:
+            for above in self._above(post):
+                above["thread"] += 1
+            self.pins.warm(post["root"], REPLY_HEAT, self.now)
         if city:
             self._slots[post["id"]] = city["slot"]
         if author:
             author["posts"] += 1
             self._remember(author["id"], record, "reply" if parent else "post", post_id=post["id"])
-        if self._waiting or (author and self._claude_writes()):
+        if self._waiting or (self._worth_claude(post) and self._claude_writes()):
             self._waiting.append(post)
             self._has_waiting.set()
         else:
             self._release(post)
 
     def _claude_writes(self) -> bool:
-        """Запросы к Claude платные, поэтому без зрителей посты остаются с готовыми фразами."""
-        return bool(self._viewers and self.storyteller and self.storyteller.active)
+        """Запросы к Claude платные, поэтому без живых зрителей посты остаются с готовыми фразами."""
+        return bool(self.storyteller and self.storyteller.active and self._watched())
+
+    def _watched(self) -> bool:
+        now = time.monotonic()
+        return any(until > now for until in self._watching.values())
+
+    @staticmethod
+    def _worth_claude(post: Dict[str, Any]) -> bool:
+        """Ответу важно, на что он отвечает, а самостоятельный пост хорошо звучит и готовой фразой."""
+        return bool(post["parent"] and not post["city"] and not post["purpose"])
+
+    def _above(self, post: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+        """Все посты, под которыми стоит этот, от ближайшего до начала ветки."""
+        while post["parent"]:
+            post = self.posts[post["parent"]["id"]]
+            yield post
 
     def _release(self, post: Dict[str, Any]) -> None:
         """Слова готовы: пост выходит в ленту."""
         if post["parent"]:
             parent = self.posts[post["parent"]["id"]]
             post["parent"].update(text=parent["text"], replies=parent["replies"])
-        self._broadcast({"kind": "post", "post": post.copy()})
+        self._broadcast({"kind": "post", "post": post.copy(), "above": [
+            {key: p[key] for key in ("id", "replies", "thread")} for p in self._above(post)]})
 
     async def _tell(self) -> None:
         """Раздаёт слова ожидающим постам: от Claude, а если он не успевает или занят, готовые."""
@@ -536,7 +568,7 @@ class World:
                     break
                 batch.append(post)
 
-            asked = [p for p in batch if not p["city"] and not p["purpose"]]
+            asked = [p for p in batch if self._worth_claude(p)]
             texts = await self.storyteller.write(self._scene(), [self._brief(p) for p in asked])
             for post, text in zip(asked, texts):
                 if text:
@@ -564,6 +596,7 @@ class World:
             "автор": author["name"],
             "пол": "женский" if author["gender"] == "female" else "мужской",
             "профессия": JOB_NAMES[author["profession"]],
+            "характер": MANNERS[author["manner"]]["speech"],
             "состояние": {
                 "силы": round(state["energy_level"], 1),
                 "деньги": round(state["financial_capability"], 1),
@@ -579,6 +612,9 @@ class World:
                 "автор": parent_author["name"] if parent_author else "новости города",
                 "текст": parent["text"],
             }
+            earlier = [p["text"] for p in self._above(parent)][:THREAD_FOR_CLAUDE]
+            if earlier:
+                brief["раньше_в_ветке"] = earlier[::-1]
         return brief
 
     def _on_read(self, record: Dict[str, Any]) -> None:
@@ -587,6 +623,8 @@ class World:
         touched_now = sum(record["readers"].values())
         post["touched"] += touched_now
         self.chronicle.read(post, touched_now)
+        if touched_now:
+            self.pins.warm(post["root"], touched_now, self.now)
         for reader_id, touched in record["readers"].items():
             what = "scammed" if reader_id in record.get("victims", {}) else "touched" if touched else "read"
             self._remember(reader_id, record, what, post_id=post["id"])
@@ -637,7 +675,15 @@ class World:
         self._show_gods(but=viewer)
         return viewer
 
+    def watch(self, viewer: asyncio.Queue, alive: bool) -> None:
+        """Страница сообщает, открыта ли она на экране и есть ли перед ней человек."""
+        if alive and viewer in self._viewers:
+            self._watching[viewer] = time.monotonic() + WATCH_SEC
+        else:
+            self._watching.pop(viewer, None)
+
     def leave(self, viewer: asyncio.Queue) -> None:
+        self._watching.pop(viewer, None)
         if self._viewers.pop(viewer, None):
             self._show_gods()
 
@@ -666,6 +712,8 @@ class World:
     async def _tick(self) -> None:
         while True:
             self._move()
+            if self.pins.refresh(self.now, len(self.agents)):
+                self._broadcast({"kind": "pins", "posts": self._pinned()})
             self._broadcast({"kind": "clock", **self.clock()})
             await asyncio.sleep(CLOCK_PERIOD_SEC)
 
@@ -687,9 +735,11 @@ class World:
             return "Тексты собраны из готовых фраз."
         if self.storyteller.problem:
             return f"Тексты собраны из готовых фраз: {self.storyteller.problem}."
-        if self.storyteller.left <= 0:
-            return "Лимит текстов от Claude исчерпан, дальше готовые фразы."
-        return f"Тексты пишет Claude. Осталось до лимита: {self.storyteller.left}."
+        purse = self.storyteller.purse
+        money = f"Потрачено за сезон: ${purse.spent:.3f} из ${purse.limit:.2f}.".replace("$0.", "$0,")
+        if self.storyteller.spent_out:
+            return f"Предел трат на Claude в этом сезоне достигнут, дальше готовые фразы. {money}"
+        return f"Ответы в ветках пишет Claude, остальное собрано из готовых фраз. {money}"
 
     def clock(self) -> Dict[str, Any]:
         return {
@@ -719,6 +769,7 @@ class World:
             "where": self.where.copy(),
             "asleep": sorted(self.asleep),
             "clock": self.clock(),
+            "pins": self._pinned(),
             "agents": [
                 {key: agent[key] for key in ("id", "name", "gender", "profession")}
                 for agent in self.agents.values()
@@ -740,9 +791,25 @@ class World:
             })
         person = next((p for p in self._engine.agents if str(p.id) == agent_id), None)
         politics = {"camp": main_camp(person), "trust": round(person.trust, 2)} if person else None
-        return {**agent, "doing": self._doing(agent_id), "politics": politics, "timeline": timeline}
+        return {**agent, "manner": MANNERS[agent["manner"]]["title"], "doing": self._doing(agent_id), "politics": politics, "timeline": timeline}
 
-    def replies(self, post_id: str) -> List[Dict[str, Any]]:
+    def _pinned(self) -> List[Dict[str, Any]]:
         hidden = {post["id"] for post in self._waiting}
-        return [p for p in self.posts.values()
-                if p["parent"] and p["parent"]["id"] == post_id and p["id"] not in hidden]
+        return [self.posts[root].copy() for root in self.pins.pinned if root not in hidden]
+
+    def thread(self, post_id: str) -> List[Dict[str, Any]]:
+        """Вся ветка, в которой стоит пост: по порядку разговора, с глубиной каждого ответа."""
+        post = self.posts.get(post_id)
+        if not post:
+            return []
+        hidden = {p["id"] for p in self._waiting}
+        answers: Dict[str, List[Dict[str, Any]]] = {}
+        for p in self.posts.values():
+            if p["parent"] and p["root"] == post["root"] and p["id"] not in hidden:
+                answers.setdefault(p["parent"]["id"], []).append(p)
+        found, ahead = [], [(self.posts[post["root"]], 0)]
+        while ahead:
+            p, depth = ahead.pop()
+            found.append({**p, "depth": depth})
+            ahead.extend((answer, depth + 1) for answer in reversed(answers.get(p["id"], [])))
+        return found
