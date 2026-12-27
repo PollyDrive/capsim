@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from capsim.domain.schedule import Routine
 from capsim.live.app import create_app
 from capsim.live.town import HOMES, PLACES, VIRTUES, WORK, Errand, Habits, errand_place, habits, whereabouts
-from capsim.live.voice import PROFESSION_VOICE
+from capsim.live.voice import SCAMS
 from capsim.live.world import JOB_NAMES, SPEEDS, World
 
 MORNING, EVENING, NIGHT = 3 * 60, 11.5 * 60, 18 * 60
@@ -29,11 +29,11 @@ def test_every_profession_has_a_place_and_map_shows_all_places():
     root = Path(__file__).parent.parent
     known = set(yaml.safe_load((root / "config/simulation.yaml").read_text(encoding="utf-8"))["professions"])
     page = (root / "capsim/live/static/index.html").read_text(encoding="utf-8")
-    assert known <= set(WORK) == set(PROFESSION_VOICE) == set(JOB_NAMES)
+    assert known <= set(WORK) == set(JOB_NAMES)
     assert all(re.search(rf"\b{profession}:\['", page) for profession in WORK)
     assert {w for w in WORK.values() if w} <= set(PLACES)
     script = (root / "capsim/live/static/city.js").read_text(encoding="utf-8")
-    drawn = re.findall(r"'(\w+)'", script[script.index("MAP = ["):script.index("const N")])
+    drawn = re.findall(r"'(\w+)'", script[script.index("MAP = ["):script.index("const COLS")])
     assert sorted(drawn) == sorted(PLACES)
 
 
@@ -85,10 +85,11 @@ def test_victims_of_fraud_are_told_apart_from_readers():
     base = {"t": 1.0, "day": 0, "clock": "08:01", "changes": {}}
     world._on_record({**base, "type": "start", "agents": people})
     world._on_record({**base, "type": "PublishPostAction", "seq": 1, "agent_id": "agent-0", "post": {
-        "id": "p", "topic": "ECONOMIC", "sentiment": "Positive", "parent_id": None}})
+        "id": "p", "topic": "ECONOMIC", "sentiment": "Positive", "parent_id": None, "purpose": "scam"}})
     world._on_record({**base, "type": "TrendInfluenceEvent", "trend_id": "p",
                       "readers": {"agent-0": True, "agent-1": False}, "victims": {"agent-1": 0.3}})
     assert world.timelines["agent-1"][-1]["what"] == "scammed"
+    assert world.posts["p"]["text"] in SCAMS["ECONOMIC"]["Positive"]
     assert world.timelines["agent-0"][-1]["what"] == "touched"
 
 

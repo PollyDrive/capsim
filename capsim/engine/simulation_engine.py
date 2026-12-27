@@ -16,11 +16,14 @@ from datetime import datetime, timedelta
 from dataclasses import dataclass, field
 
 from ..domain import schedule
+from ..domain.care import ReceptionEvent
 from ..domain.feed import form_circles
+from ..domain.market import Market
 from ..domain.person import Person
 from ..domain.politics import CityHall
+from ..domain.press import NewsroomEvent, Press
 from ..common.mechanics import MECHANICS, headcount
-from ..domain.trend import Trend
+from ..domain.trend import Trend, side
 from ..domain.events import (
     BaseEvent, EventPriority, PublishPostAction, PurchaseAction, SelfDevAction,
     EnergyRecoveryEvent, SaveDailyTrendEvent, WakeUpEvent,
@@ -59,6 +62,10 @@ class PriorityEvent:
         return self.priority > other.priority
 
 
+async def _noop(*_a: Any, **_kw: Any) -> None:
+    """Подменяет методы, которых нет у репозитория."""
+
+
 class SimulationEngine:
     """
     Центральный координатор всех операций симуляции.
@@ -88,6 +95,9 @@ class SimulationEngine:
         # Казна, мэр и выборы
         self.hall = CityHall()
         self._hall_told: Optional[Dict[str, Any]] = None
+        # Лавки, завод и реклама
+        self.market = Market()
+        self.press = Press()
         # События, пришедшие извне: сработают немедленно
         self.interventions: List[BaseEvent] = []
 
@@ -127,6 +137,9 @@ class SimulationEngine:
         self.db_repo = db_repo
         self.simulation_id: Optional[UUID] = None
         self._running = False
+        self._seeded = False  # первые действия запланированы: продолжая мир, их не повторяют
+        # Во сколько раз чаще обычного верят мошенникам: наследство прошлого мира
+        self.gullibility = 1.0
         
         # НОВОЕ: Флаг для принудительного commit после определенных событий
         self._force_commit_after_this_event = False
@@ -148,9 +161,6 @@ class SimulationEngine:
             "close",
             "get_persons_count",
         ]
-        async def _noop(*_a, **_kw):
-            return None
-
         for _name in _needed_methods:
             if not hasattr(self.db_repo, _name):
                 setattr(self.db_repo, _name, _noop)
@@ -445,9 +455,10 @@ class SimulationEngine:
         
         # Запланировать системные события
         self._schedule_system_events()
+        self.market.open(self)
 
         if self.journal:
-            self.journal.start(self.simulation_id, self.end_time, self.agents, self._hall_news())
+            self.journal.start(self.simulation_id, self.end_time, self.agents, self._hall_news(), self.market.news())
         
         logger.info(json.dumps({
             "event": "simulation_initialized",
@@ -475,6 +486,8 @@ class SimulationEngine:
         first_events = [
             EnergyRecoveryEvent(EnergyRecoveryEvent.INTERVAL_MIN),
             SaveDailyTrendEvent(midnight - 60.0),    # 23:00
+            ReceptionEvent(30.0),
+            NewsroomEvent(60.0),
             *(WakeUpEvent(schedule.next_wake(a.routine, 0.0), a.id) for a in self.agents if a.routine),
         ]
         for event in first_events:
@@ -505,7 +518,8 @@ class SimulationEngine:
         agent_actions_scheduled = 0
         
         # Планируем начальные действия агентов
-        initial_scheduled = await self._schedule_seed_actions()
+        initial_scheduled = 0 if self._seeded else await self._schedule_seed_actions()
+        self._seeded = True
         agent_actions_scheduled += initial_scheduled
         
         logger.info(json.dumps({
@@ -576,8 +590,9 @@ class SimulationEngine:
                         }, default=str))
                         break
 
-                # Получаем следующее событие
-                priority_event = heapq.heappop(self.event_queue)
+                # Следующее событие остаётся в очереди, пока до него не дойдёт время:
+                # иначе мир, сохранённый во время ожидания, потерял бы его
+                priority_event = self.event_queue[0]
                 event_timestamp = priority_event.timestamp
 
                 # Проверяем, не вышли ли мы за пределы времени симуляции
@@ -591,8 +606,6 @@ class SimulationEngine:
                         "queue_size_remaining": len(self.event_queue),
                         "msg": "Simulation finished - time limit reached."
                     }, default=str))
-                    # Возвращаем событие в очередь и завершаем
-                    heapq.heappush(self.event_queue, priority_event)
                     break
 
                 # --- ИСПРАВЛЕНИЕ ЛОГИКИ СКОРОСТИ ---
@@ -601,7 +614,6 @@ class SimulationEngine:
                     waited = await self.pacer(event_timestamp - self.current_time)
                     if self.interventions:
                         # Время стоит там, где вмешались; прерванное событие ждёт дальше
-                        heapq.heappush(self.event_queue, priority_event)
                         if waited is not None:
                             self.current_time = min(event_timestamp, self.current_time + waited)
                         await self._process_interventions()
@@ -619,6 +631,7 @@ class SimulationEngine:
                         await asyncio.sleep(sleep_duration)
 
                 # Теперь, после паузы, продвигаем время симуляции
+                heapq.heappop(self.event_queue)
                 self.current_time = event_timestamp
                 
                 await self._process_event(priority_event.event)
@@ -687,6 +700,10 @@ class SimulationEngine:
                 "real_duration_sec": time.time() - self._simulation_start_real
             }, default=str))
 
+    def __getstate__(self) -> Dict[str, Any]:
+        """Для сохранения мира: журнал и пульт у продолженного мира будут свои."""
+        return {**self.__dict__, "journal": None, "pacer": None}
+
     def intervene(self, event: BaseEvent) -> None:
         """Вмешательство извне: событие сработает в текущий момент, вне очереди."""
         self.interventions.append(event)
@@ -715,9 +732,29 @@ class SimulationEngine:
         """Действует ли закон о коротком рабочем дне."""
         return any(c.code == schedule.SHORT_DAY for c in self.active_conditions())
 
+    def talk_of_the_town(self) -> Optional[Trend]:
+        """Самый вирусный из свежих постов: он подталкивает писать и тех, кто промолчал бы."""
+        since, best = self.current_time - MECHANICS["TRENDS"]["fresh_hours"] * 60, None
+        for trend in reversed(self.active_trends.values()):  # посты лежат по порядку выхода
+            if trend.posted_at is not None and trend.posted_at < since:
+                break
+            if best is None or trend.calculate_current_virality() > best.calculate_current_virality():
+                best = trend
+        return best
+
+    def usual_topics(self) -> Dict[str, float]:
+        """Какую долю каждая тема занимала бы в ленте, если бы люди друг друга не читали. В сумме 1."""
+        shares: Dict[str, float] = {}
+        for person in self.agents:
+            own = person.own_topics(self.affinity_map)
+            whole = sum(own.values()) or 1.0
+            for topic, weight in own.items():
+                shares[topic] = shares.get(topic, 0.0) + weight / whole / len(self.agents)
+        return shares
+
     def fraud_factor(self) -> float:
         """Во сколько раз законы помогают или мешают мошенникам."""
-        return math.prod(c.fraud for c in self.active_conditions())
+        return self.gullibility * math.prod(c.fraud for c in self.active_conditions())
 
     def _hall_news(self) -> Optional[Dict[str, Any]]:
         """Состояние мэрии, если оно изменилось с прошлой записи журнала."""
@@ -744,13 +781,25 @@ class SimulationEngine:
         """
         active = self.active_conditions()
         if any(c.only_positive for c in active):
-            return "Positive"
+            return self._shade("Positive", topic, author, parent)
         inspiring = 0.5 + occasion + sum(c.mood_for(topic) for c in active)
         if author:
             inspiring += author.tone_shift(topic)
         if parent:
-            inspiring += MECHANICS["TONE"]["reply"] * (1 if parent.sentiment == "Positive" else -1)
-        return "Positive" if random.random() < min(0.95, max(0.05, inspiring)) else "Negative"
+            inspiring += MECHANICS["TONE"]["reply"] * (1 if side(parent.sentiment) == "Positive" else -1)
+        good = random.random() < min(0.95, max(0.05, inspiring))
+        return self._shade("Positive" if good else "Negative", topic, author, parent)
+
+    @staticmethod
+    def _shade(tone: str, topic: str, author: Optional[Person], parent: Optional[Trend]) -> str:
+        """Хороший пост может развлекать, а плохой возмущать. Шутки и возмущение в ветке заразны."""
+        shade = "Funny" if tone == "Positive" else "Angry"
+        share = MECHANICS["TONE"][shade.lower()] * MECHANICS["SHADES"][shade]["topics"].get(topic.upper(), 1.0)
+        if shade == "Angry" and author and author.cheated > 0.5:
+            share *= MECHANICS["SHADES"]["cheated"]
+        if parent:
+            share *= MECHANICS["SHADES"]["echo" if parent.sentiment == shade else "aside"]
+        return shade if random.random() < share else tone
 
     async def _process_event(self, event: BaseEvent) -> None:
         """
@@ -772,7 +821,7 @@ class SimulationEngine:
             if self.journal:
                 before = self.journal.snapshot(self.agents)
                 event.process(self)
-                self.journal.event(event, before, self.agents, self._hall_news())
+                self.journal.event(event, before, self.agents, self._hall_news(), self.market.news())
             else:
                 event.process(self)
             
@@ -1458,9 +1507,7 @@ class SimulationEngine:
                 continue
             
             # Агент принимает решение о действии
-            current_trend = None
-            if self.active_trends:
-                current_trend = max(self.active_trends.values(), key=lambda t: t.calculate_current_virality())
+            current_trend = self.talk_of_the_town()
             
             action_name = agent.decide_action_v18(current_trend, self.current_time, short_day)
             
@@ -1489,6 +1536,7 @@ class SimulationEngine:
                         topic=best_topic,
                         timestamp=event_timestamp
                     )
+                    post_event.because = agent.lured_by(best_topic)
                     
                     self.add_event(post_event, EventPriority.AGENT_ACTION, event_timestamp)
                     self._track_agent_daily_action(agent.id)

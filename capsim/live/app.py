@@ -39,9 +39,9 @@ def create_app(world: World, password_hash: Optional[str] = None,
     """
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        await world.start()
+        await world.open()
         yield
-        await world.stop()
+        await world.close()
 
     app = FastAPI(title="CAPSIM Live", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.world = world
@@ -70,9 +70,24 @@ def create_app(world: World, password_hash: Optional[str] = None,
             raise HTTPException(404, "agent not found")
         return profile
 
-    @app.get("/api/posts/{post_id}/replies")
-    async def replies(post_id: str) -> List[Dict[str, Any]]:
-        return world.replies(post_id)
+    @app.get("/api/posts/{post_id}/thread")
+    async def thread(post_id: str) -> List[Dict[str, Any]]:
+        return world.thread(post_id)
+
+    @app.get("/api/posts/{post_id}/trace")
+    async def trace(post_id: str) -> Dict[str, Any]:
+        found = world.trace(post_id)
+        if found is None:
+            raise HTTPException(404, "post not found")
+        return found
+
+    @app.get("/api/agenda")
+    async def agenda() -> List[Dict[str, Any]]:
+        return world.agenda()
+
+    @app.get("/api/season")
+    async def season() -> Dict[str, Any]:
+        return world.season()
 
     @app.websocket("/ws")
     async def feed(socket: WebSocket) -> None:
@@ -88,7 +103,10 @@ def create_app(world: World, password_hash: Optional[str] = None,
             while True:
                 message = await socket.receive_json()
                 try:
-                    await _control(world, visitor, message)
+                    if isinstance(message, dict) and message.get("command") == "watching":
+                        world.watch(viewer, message.get("value") is True)
+                    else:
+                        await _control(world, visitor, message)
                 except Refusal as reason:
                     world.tell(viewer, {"kind": "notice", "text": str(reason)})
         except WebSocketDisconnect:

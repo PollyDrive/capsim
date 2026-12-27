@@ -1,7 +1,6 @@
 """Сутки: режимы, сон, смены, зарплата, ночная жизнь и чтение пропущенного."""
 
 import random
-from collections import Counter
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -49,12 +48,16 @@ def test_half_of_them_live_at_night(profession):
     assert [sum(r.nocturnal for r in crowd(profession, n)) for n in (1, 2, 3, 10)] == [0, 1, 1, 5]
 
 
-def test_routines_differ_and_alarm_wakes_owls():
-    routines = crowd("Teacher", 200)
-    assert set(Counter(r.chronotype for r in routines)) == {"lark", "usual", "owl"}
-    slept = {kind: [r.wake - r.bed for r in routines if r.chronotype == kind] for kind in ("lark", "owl")}
-    assert max(slept["owl"]) < min(slept["lark"]) + 60 and sum(slept["owl"]) / len(slept["owl"]) < 6.5 * 60
-    assert all(r.wake < r.shift[0] for r in routines)
+def test_owls_go_to_bed_at_five_and_never_work_in_the_morning():
+    owls = [r for r in crowd("Unemployed", 200) if r.chronotype == "owl" and not r.nocturnal]
+    assert owls and all(4 * 60 < r.bed < 6 * 60 and 11 * 60 < r.wake < 13 * 60 for r in owls)
+    assert {r.chronotype for r in crowd("Teacher", 200)} == {"lark", "usual"}
+    assert "owl" in {r.chronotype for r in crowd("Artist", 50)}
+
+
+def test_alarm_wakes_before_the_shift():
+    for job in ("Teacher", "Artist", "ShopClerk", "Blogger"):
+        assert all(r.wake < r.shift[0] for r in crowd(job, 100)), job
 
 
 def test_everyone_sleeps_once_a_day_and_never_on_shift():

@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, TYPE_CHECKING
 import yaml
 
 from ..common.mechanics import MECHANICS
+from .trend import side
 from .events import BaseEvent, EventPriority, PublishPostAction
 from .world_events import CATALOG, CityNewsEvent, Condition, LawEvent
 
@@ -52,7 +53,7 @@ def next_time(now: float, hour: float) -> float:
 
 def views(person: "Person") -> Dict[str, float]:
     """
-    Насколько человеку близок каждый лагерь, в сумме 1.
+    Насколько человеку близка каждая партия, в сумме 1.
 
     Взгляды идут за жизнью: обедневший хочет помощи, обманутый порядка, успешный свободы.
     """
@@ -81,6 +82,14 @@ def likes(person: "Person", law: str) -> float:
     return sum(share * CAMPS[code]["laws"][law] for code, share in views(person).items()) - 1.0
 
 
+def indifference(person: "Person") -> Optional[str]:
+    """Почему человек никогда не голосует, или None. Решено раз и навсегда, поэтому нигде не хранится."""
+    spec, luck = POLITICS["APOLITICAL"], random.Random(f"apolitical|{person.id}")
+    if person.profession in spec["except"] or luck.random() >= spec["share"]:
+        return None
+    return luck.choice(spec["reasons"])
+
+
 # --- состояние -------------------------------------------------------------
 
 @dataclass
@@ -94,7 +103,7 @@ class Mayor:
 
 @dataclass
 class Campaign:
-    candidates: Dict["UUID", str]  # кто и от какого лагеря
+    candidates: Dict["UUID", str]  # кто и от какой партии
     vote_at: float
 
 
@@ -104,6 +113,7 @@ class Petition:
     author: "UUID"
     vote_at: float
     signed: set = field(default_factory=set)
+    why: str = ""
 
 
 class CityHall:
@@ -167,12 +177,12 @@ class CityHall:
     def heard(self, reader: "Person", trend: "Trend") -> None:
         """Человек прочитал пост политика."""
         author = trend.originator_id
-        self.changed |= bool(trend.purpose)
+        self.changed |= bool(trend.purpose and trend.purpose not in ("ad", "scam", "report"))
         if trend.purpose == "critic" and self.mayor:
             weight = views(reader)[self.camp_of(author) or main_camp(reader)] * 2
             reader.trust = _clamp(reader.trust - POLITICS["TRUST"]["critic"] * weight, -1.0, 1.0)
         elif trend.purpose == "petition" and self.petition and self.petition.author == author:
-            if likes(reader, self.petition.law) > 0 and random.random() < POLITICS["PETITION"]["sign"]:
+            if not self.abstains(reader) and likes(reader, self.petition.law) > 0 and random.random() < POLITICS["PETITION"]["sign"]:
                 self.petition.signed.add(reader.id)
         elif self.campaign and author in self.campaign.candidates:
             gain = 0.3 if trend.purpose == "campaign" else 0.05
@@ -189,6 +199,10 @@ class CityHall:
         return None
 
     # --- голосование
+
+    def abstains(self, person: "Person") -> Optional[str]:
+        """Почему человек не голосует. Тот, кто сам пошёл во власть, голосует всегда."""
+        return None if self.camp_of(person.id) else indifference(person)
 
     def appeal(self, voter: "Person", candidate: "Person", camp: str) -> float:
         """Насколько избирателю нравится кандидат."""
@@ -214,7 +228,7 @@ class CityHall:
 
     def poll(self, engine: "SimulationEngine") -> Dict["UUID", float]:
         """Кто за кого проголосовал бы прямо сейчас."""
-        votes = [self.choice(p, engine) for p in engine.agents]
+        votes = [self.choice(p, engine) for p in engine.agents if not self.abstains(p)]
         return {who: votes.count(who) / len(votes) for who in self.campaign.candidates}
 
     # --- для журнала и страницы
@@ -242,6 +256,7 @@ class CityHall:
         if self.petition:
             state["petition"] = {
                 "law": self.petition.law, "title": CATALOG["LAWS"][self.petition.law]["title"],
+                "why": self.petition.why,
                 "author": str(self.petition.author), "signed": len(self.petition.signed),
                 "need": signatures_needed(engine), "vote_at": self.petition.vote_at,
             }
@@ -259,26 +274,55 @@ def _plan(engine: "SimulationEngine", event: BaseEvent) -> None:
 
 # --- чего хочет город ------------------------------------------------------
 
-def needs(engine: "SimulationEngine") -> Dict[str, float]:
-    """Насколько городу сейчас нужен каждый закон. Недоступные и недавние сюда не попадают."""
+def signals(engine: "SimulationEngine") -> Dict[str, float]:
+    """Что мэрия видит в городе: лента за сутки, кошельки, усталость и казна. Доли от 0 до 1."""
     now, people = engine.current_time, max(1, len(engine.agents))
     fresh = [t for t in engine.active_trends.values()
              if t.originator_id and not t.purpose and t.posted_at is not None and now - t.posted_at < DAY]
-    worried = [t.topic.upper() for t in fresh if t.sentiment == "Negative"]
+    worried = [t.topic.upper() for t in fresh if side(t.sentiment) == "Negative"]
     worry = lambda topic: worried.count(topic) / max(1, len(fresh))
-    poor = sum(float(p.financial_capability) < BROKE for p in engine.agents) / people
-    tired = _clamp(1.0 - sum(float(p.energy_level) for p in engine.agents) / people / 2.5)
-    rich = engine.hall.treasury / people
+    return {
+        "poor": sum(float(p.financial_capability) < BROKE for p in engine.agents) / people,
+        "tired": _clamp(1.0 - sum(float(p.energy_level) for p in engine.agents) / people / 2.5),
+        "rich": engine.hall.treasury / people,
+        "money_worry": worry("ECONOMIC"),
+        "health_worry": worry("HEALTH"),
+        "worry": len(worried) / max(1, len(fresh)),
+        "victims": engine.hall.victims_today,
+        "cheated": engine.hall.victims_today / people,
+        "tempted": sum(p.desire for p in engine.agents) / people,
+    }
 
+
+def reason(law: str, seen: Dict[str, float]) -> str:
+    """Почему городу понадобился закон, словами и числами."""
+    share = lambda name: f"{round(100 * seen[name])}%"
+    purse = f"в казне {seen['rich']:.1f} на жителя".replace(".", ",")
+    return {
+        "payout": f"без денег {share('poor')} жителей, тревожных постов об экономике {share('money_worry')}, {purse}",
+        "tax": f"{purse}, этого мало",
+        "tax_break": f"{purse}, этого с запасом",
+        "raise": f"тревожных постов об экономике {share('money_worry')}, {purse}",
+        "short_day": f"тревожных постов о здоровье {share('health_worry')}, усталость {share('tired')}",
+        "patrol": f"мошенники за сутки обманули жителей: {round(seen['victims'])}",
+        "ad_ban": f"реклама слишком разожгла желание покупать: в среднем {share('tempted')}",
+        "quiet": f"тревожных постов в ленте {share('worry')}",
+    }[law]
+
+
+def needs(engine: "SimulationEngine", seen: Optional[Dict[str, float]] = None) -> Dict[str, float]:
+    """Насколько городу сейчас нужен каждый закон. Недоступные и недавние сюда не попадают."""
+    now, seen = engine.current_time, seen or signals(engine)
+    rich = seen["rich"]
     want = {
-        "payout": 2.0 * poor + 1.5 * worry("ECONOMIC") + 0.4 * (rich - 0.9) if rich >= 0.9 else 0.0,
+        "payout": 2.0 * seen["poor"] + 1.5 * seen["money_worry"] + 0.4 * (rich - 0.9) if rich >= 0.9 else 0.0,
         "tax": 2.5 * (0.6 - rich),
         "tax_break": 1.0 * (rich - 0.9),
-        "raise": 4.5 * worry("ECONOMIC") if rich >= 1.2 else 0.0,
-        "short_day": 8.0 * worry("HEALTH") + tired,
-        "patrol": 3.5 * engine.hall.victims_today / people if rich >= 0.3 else 0.0,
-        "ad_ban": 4.0 * sum(p.desire for p in engine.agents) / people,
-        "quiet": 4.0 * (len(worried) / max(1, len(fresh)) - 0.35),
+        "raise": 4.5 * seen["money_worry"] if rich >= 1.2 else 0.0,
+        "short_day": 8.0 * seen["health_worry"] + seen["tired"],
+        "patrol": 3.5 * seen["cheated"] if rich >= 0.3 else 0.0,
+        "ad_ban": 8.0 * (seen["tempted"] - 0.15),  # столько манит и обычный рынок
+        "quiet": 4.0 * (seen["worry"] - 0.35),
     }
     pause = POLITICS["COUNCIL"]["pause_hours"] * 60
     ended = engine.hall.law_ended
@@ -287,6 +331,16 @@ def needs(engine: "SimulationEngine") -> Dict[str, float]:
     if {"tax", "tax_break"} & {c.code for c in engine.active_conditions()}:
         busy |= {"tax", "tax_break"}
     return {law: max(0.0, score) for law, score in want.items() if law not in busy}
+
+
+def agenda(engine: "SimulationEngine") -> List[Dict[str, Any]]:
+    """Чего город просит прямо сейчас: насколько каждый закон близок к подписи (1 значит, что пора)."""
+    seen, mayor = signals(engine), engine.hall.mayor
+    taste = CAMPS[mayor.camp]["laws"] if mayor else {}
+    ranked = [(score * taste.get(law, 1.0) / POLITICS["COUNCIL"]["threshold"], law)
+              for law, score in needs(engine, seen).items()]
+    return [{"law": law, "title": CATALOG["LAWS"][law]["title"], "level": round(level, 2), "why": reason(law, seen)}
+            for level, law in sorted(ranked, reverse=True)]
 
 
 # --- события ---------------------------------------------------------------
@@ -332,6 +386,7 @@ class CampaignEvent(HallNewsEvent):
     """Объявлены кандидаты."""
 
     title = "Выборы"
+    code = "campaign"
 
     def process(self, engine: "SimulationEngine") -> None:
         hall, spec = engine.hall, POLITICS["ELECTION"]
@@ -355,7 +410,7 @@ class CampaignEvent(HallNewsEvent):
 
 
 def pick_candidates(engine: "SimulationEngine") -> Dict["UUID", str]:
-    """Самые заметные и честолюбивые, по возможности от разных лагерей. Мэр идёт на новый срок сам."""
+    """Самые заметные и честолюбивые, по возможности от разных партий. Мэр идёт на новый срок сам."""
     followers: Dict[Any, int] = {}
     for person in engine.agents:
         for author in person.circle:
@@ -368,6 +423,7 @@ def pick_candidates(engine: "SimulationEngine") -> Dict["UUID", str]:
 
     # Уснувший до самого вечера не сможет ни выступить, ни победить
     awake = [p for p in engine.agents if p.awake(engine.current_time)] or engine.agents
+    awake = [p for p in awake if not engine.hall.abstains(p)] or awake
     ranked = sorted(awake, key=drive, reverse=True)
     chosen: Dict["UUID", str] = {}
     mayor = engine.hall.mayor
@@ -388,13 +444,15 @@ class ElectionEvent(HallNewsEvent):
     """Подсчёт голосов."""
 
     title = "Выборы"
+    code = "elected"
 
     def process(self, engine: "SimulationEngine") -> None:
         hall, spec = engine.hall, POLITICS["ELECTION"]
         if not hall.campaign:
             return
         votes = {p.id: hall.choice(p, engine, spec["weights"]["luck"]) for p in engine.agents
-                 if p.id in hall.campaign.candidates or random.random() < spec["turnout"]}
+                 if p.id in hall.campaign.candidates
+                 or not hall.abstains(p) and random.random() < spec["turnout"]}
         count = {who: list(votes.values()).count(who) for who in hall.campaign.candidates}
         # При равенстве решает жребий
         order = sorted(count, key=lambda who: (count[who], random.random()), reverse=True)
@@ -414,7 +472,7 @@ class ElectionEvent(HallNewsEvent):
 
         name, share = full_name(engine.find_agent(winner)), round(100 * count[winner] / len(votes))
         self.text = (f"Голоса подсчитаны. {name} остаётся мэром: {share}% голосов." if again
-                     else f"Голоса подсчитаны. Новый мэр: {name}, {share}% голосов. Лагерь «{CAMPS[hall.mayor.camp]['title']}».")
+                     else f"Голоса подсчитаны. Новый мэр: {name}, {share}% голосов. Партия «{CAMPS[hall.mayor.camp]['title']}».")
         if hall.opposition:
             self.text += f" На втором месте {full_name(engine.find_agent(hall.opposition))}."
         super().process(engine)
@@ -444,7 +502,7 @@ class SpeechEvent(PublishPostAction):
         self.speech, self.purpose, self.sentiment = speech, purpose, sentiment
 
     def process(self, engine: "SimulationEngine") -> None:
-        if self.sentiment == "Negative" and any(c.only_positive for c in engine.active_conditions()):
+        if side(self.sentiment) == "Negative" and any(c.only_positive for c in engine.active_conditions()):
             return  # критика под запретом
         author = engine.find_agent(self.agent_id)
         if author:
@@ -505,40 +563,41 @@ class CouncilEvent(BaseEvent):
 
     def _govern(self, engine: "SimulationEngine") -> None:
         hall, limit = engine.hall, POLITICS["COUNCIL"]["threshold"]
-        wanted = needs(engine)
+        seen = signals(engine)
+        wanted = needs(engine, seen)
         taste = CAMPS[hall.mayor.camp]["laws"]
         law = max(wanted, key=lambda code: wanted[code] * taste[code], default=None)
         if law and wanted[law] * taste[law] >= limit:
             mayor = full_name(engine.find_agent(hall.mayor.id))
-            _plan(engine, LawEvent(self.timestamp, law, signed=f"Подпись: мэр {mayor}."))
+            _plan(engine, LawEvent(self.timestamp, law, signed=f"Подпись: мэр {mayor}.", why=reason(law, seen)))
             return
         # Мэр промолчал: если людям всё-таки нужен закон, они соберут подписи сами
         if not hall.petition and wanted:
             joy = {code: sum(likes(p, code) for p in engine.agents) / len(engine.agents) for code in wanted}
             law = max(wanted, key=lambda code: wanted[code] * (1 + joy[code]))
             if joy[law] > 0 and wanted[law] * (1 + joy[law]) >= POLITICS["PETITION"]["threshold"]:
-                _plan(engine, PetitionEvent(self.timestamp + random.uniform(30, 90), law))
+                _plan(engine, PetitionEvent(self.timestamp + random.uniform(30, 90), law, reason(law, seen)))
 
     def _oppose(self, engine: "SimulationEngine") -> None:
         hall = engine.hall
         camp = hall.camp_of(hall.opposition) if hall.opposition else None
         if camp and not hall.campaign:
             _plan(engine, SpeechEvent(hall.opposition, CAMPS[camp]["topic"], self.timestamp + random.uniform(120, 540),
-                                      random.choice(CAMPS[camp]["critic"]), "critic", "Negative"))
+                                      random.choice(CAMPS[camp]["critic"]), "critic", "Angry"))
 
 
 class PetitionEvent(SpeechEvent):
     """Кто-то из жителей начинает сбор подписей."""
 
-    def __init__(self, timestamp: float, law: str):
+    def __init__(self, timestamp: float, law: str, why: str = ""):
         title = CATALOG["LAWS"][law]["title"]
         super().__init__(None, CATALOG["LAWS"][law]["topic"], timestamp,
                          POLITICS["PETITION_TEXT"].format(law=f"«{title}»"), "petition", "Positive")
-        self.law = law
+        self.law, self.why = law, why
 
     def process(self, engine: "SimulationEngine") -> None:
         hall = engine.hall
-        fans = [p for p in engine.agents if likes(p, self.law) > 0 and p.awake(self.timestamp)
+        fans = [p for p in engine.agents if likes(p, self.law) > 0 and p.awake(self.timestamp) and not hall.abstains(p)
                 and not hall.is_mayor(p.id) and p.energy_level >= 0.3 and p.time_budget >= 0.5]
         if hall.petition or not fans:
             return
@@ -548,7 +607,7 @@ class PetitionEvent(SpeechEvent):
         if self.created_trend:
             vote_at = next_time(self.timestamp, POLITICS["ELECTION"]["vote"])
             hall.changed = True
-            hall.petition = Petition(self.law, author.id, vote_at, {author.id})
+            hall.petition = Petition(self.law, author.id, vote_at, {author.id}, self.why)
             _plan(engine, ReferendumEvent(vote_at, self.law))
 
 
@@ -556,6 +615,7 @@ class ReferendumEvent(HallNewsEvent):
     """Вечером решают судьбу петиции: хватило ли подписей и что скажет город."""
 
     title = "Голосование"
+    code = "referendum"
 
     def __init__(self, timestamp: float, law: str):
         super().__init__(timestamp, "", CATALOG["LAWS"][law]["topic"])
@@ -570,11 +630,11 @@ class ReferendumEvent(HallNewsEvent):
             self.text = f"Петиция «{title}» не набрала подписей: {signed} из {need}."
         else:
             votes = [likes(p, self.law) + random.gauss(0.0, 0.1) > 0 for p in engine.agents
-                     if random.random() < POLITICS["ELECTION"]["turnout"]]
+                     if not hall.abstains(p) and random.random() < POLITICS["ELECTION"]["turnout"]]
             share = sum(votes) / max(1, len(votes))
             if share > 0.5:
                 self.text = f"Город проголосовал за закон «{title}»: {round(100 * share)}% за. Мэрию не спросили."
-                _plan(engine, LawEvent(self.timestamp + 1, self.law, signed="Так решили жители."))
+                _plan(engine, LawEvent(self.timestamp + 1, self.law, signed="Так решили жители.", why=petition.why))
             else:
                 self.sentiment = "Negative"
                 self.text = f"Петицию «{title}» отклонили на голосовании: {round(100 * share)}% за."
@@ -585,9 +645,10 @@ class ScandalEvent(HallNewsEvent):
     """Вскрылось, что мэр брал из казны."""
 
     title = "Скандал"
+    code = "scandal"
 
     def __init__(self, timestamp: float, mayor: "UUID"):
-        super().__init__(timestamp, "", "CONSPIRACY", "Negative")
+        super().__init__(timestamp, "", "CONSPIRACY", "Angry")
         self.mayor = mayor
 
     def process(self, engine: "SimulationEngine") -> None:
@@ -608,6 +669,7 @@ class ResignationEvent(HallNewsEvent):
     """Жители отправляют мэра в отставку."""
 
     title = "Отставка"
+    code = "resign"
 
     def __init__(self, timestamp: float):
         super().__init__(timestamp, "", "CONSPIRACY", "Negative")

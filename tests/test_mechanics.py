@@ -1,4 +1,4 @@
-"""Механики общества: настроение, вдохновение, покупки, реклама, законы о доходах, мошенники."""
+"""Механики общества: настроение, вдохновение, покупки, законы о доходах, мошенники."""
 
 import random
 from collections import Counter
@@ -12,7 +12,7 @@ from capsim.common.topic_mapping import get_all_topic_codes
 from capsim.db.memory_repository import InMemoryRepository
 from capsim.domain.events import PublishPostAction, PurchaseAction, SelfDevAction, TrendInfluenceEvent
 from capsim.domain.person import Person
-from capsim.domain.trend import Trend
+from capsim.domain.trend import Trend, side
 from capsim.domain.world_events import LawEvent
 from capsim.engine.simulation_engine import SimulationEngine
 
@@ -38,14 +38,15 @@ def world(*agents):
     return engine
 
 
-def publish(engine, author, topic="SCIENCE", sentiment="Positive"):
+def publish(engine, author, topic="SCIENCE", sentiment="Positive", purpose=None):
     trend = Trend.create_from_action(topic, author.id, SIMULATION, 3.0, "High", sentiment=sentiment)
+    trend.purpose = purpose
     engine.active_trends[str(trend.trend_id)] = trend
     return trend
 
 
 def positive_share(engine, *args, **kwargs):
-    return sum(engine.choose_sentiment(*args, **kwargs) == "Positive" for _ in range(1500)) / 1500
+    return sum(side(engine.choose_sentiment(*args, **kwargs)) == "Positive" for _ in range(1500)) / 1500
 
 
 def test_tone_follows_energy_money_and_what_was_read():
@@ -67,7 +68,7 @@ def test_reply_picks_up_the_tone_of_the_post():
 def test_inspiring_posts_lead_to_self_development_of_that_kind():
     reader = person()
     for _ in range(10):
-        reader.absorb_post("CULTURE", "Positive", aligned=True, is_ad=False)
+        reader.absorb_post("CULTURE", "Positive", aligned=True)
     assert reader.inspiration == 1.0
     kinds = Counter(reader.choose_virtue() for _ in range(400))
     assert kinds.most_common(1)[0][0] == "art"
@@ -108,27 +109,21 @@ def test_expensive_purchase_is_named_and_shown_off(monkeypatch):
     assert len(posts) == 1 and posts[0].tone > 0 and posts[0].topic == "ECONOMIC"
 
 
+def test_food_gives_strength_and_clothes_do_not(monkeypatch):
+    change = {}
+    for good in MECHANICS["GOODS"]["L1"]:
+        monkeypatch.setitem(MECHANICS["GOODS"], "L1", [good])
+        buyer = person(energy_level=2.0)
+        PurchaseAction(buyer.id, "L1", 10.0).process(world(buyer))
+        change[good["item"]] = buyer.energy_level - 2.0
+    assert change["продукты"] > 0 > change["одежда"]
+
+
 def test_attention_costs_status_and_topic_leaves_the_mind():
     star = person(social_status=4.5, on_mind="CULTURE")
     PublishPostAction(star.id, "CULTURE", 10.0).process(world(star))
     assert star.social_status == pytest.approx(4.5 - MECHANICS["ATTENTION_COST"]["High"])
     assert star.on_mind is None
-
-
-def test_advertising_wakes_desire_until_it_is_banned():
-    blogger, reader = person("Blogger", social_status=4.5), person()
-    engine = world(blogger, reader)
-    TrendInfluenceEvent(5.0, publish(engine, blogger).trend_id).process(engine)
-    assert reader.desire > 0
-
-    reader.desire = 0.0
-    LawEvent(0.0, "ad_ban").process(engine)
-    TrendInfluenceEvent(5.0, publish(engine, blogger).trend_id).process(engine)
-    assert reader.desire == 0.0
-
-    ad = PublishPostAction(blogger.id, "HEALTH", 6.0)
-    ad.process(engine)
-    assert ad.created_trend.coverage_level == "Low"
 
 
 def test_income_laws_change_the_pay():
@@ -150,12 +145,28 @@ def test_fraudster_takes_money_only_from_the_gullible(monkeypatch):
     # Охват не полный, поэтому мошенник пробует несколько раз
     event = None
     while not (event and event.victims):
-        event = TrendInfluenceEvent(5.0, publish(engine, crook, "CONSPIRACY").trend_id)
+        event = TrendInfluenceEvent(5.0, publish(engine, crook, "CONSPIRACY", purpose="scam").trend_id)
         event.process(engine)
     assert set(event.victims) == {naive.id}
     assert naive.financial_capability + crook.financial_capability == pytest.approx(4.0)
     assert naive.trend_receptivity < 4.0
     assert sceptic.financial_capability == 3.0
+
+
+def test_crook_cheats_only_with_his_own_posts(monkeypatch):
+    monkeypatch.setitem(MECHANICS["FRAUD"], "chance", 1.0)
+    crook, naive = person("Fraudster"), person(trend_receptivity=4.0)
+    engine = world(crook, naive)
+    bait, plain = PublishPostAction(crook.id, "SCIENCE", 5.0), PublishPostAction(naive.id, "SCIENCE", 5.0)
+    bait.process(engine)
+    plain.process(engine)
+    answer = PublishPostAction(crook.id, "SCIENCE", 100.0, trigger_trend_id=plain.created_trend.trend_id)
+    answer.process(engine)
+    assert [e.created_trend.purpose for e in (bait, plain, answer)] == ["scam", None, None]
+    for _ in range(20):
+        event = TrendInfluenceEvent(105.0, answer.created_trend.trend_id)
+        event.process(engine)
+        assert not event.victims
 
 
 def test_population_is_split_without_losses(monkeypatch):

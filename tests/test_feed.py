@@ -8,7 +8,7 @@ import pytest
 from capsim.common.mechanics import MECHANICS
 from capsim.db.memory_repository import InMemoryRepository
 from capsim.domain.events import PublishPostAction, TrendInfluenceEvent
-from capsim.domain.feed import form_circles, leisure, notices, show
+from capsim.domain.feed import form_circles, leisure, notices, reading_cost, show
 from capsim.domain.person import Person
 from capsim.domain.trend import Trend
 from capsim.engine.simulation_engine import SimulationEngine
@@ -61,6 +61,16 @@ def test_low_coverage_reaches_only_the_circle():
     assert show([author, friend, stranger], post(author, "High")) == [friend, stranger]
 
 
+def test_answer_always_reaches_the_one_it_is_for():
+    author, asker, stranger = person(), person(science=0.0), person()
+    answer = post(author, "Low")
+    answer.answers_to = asker.id
+    assert show([author, asker, stranger], answer) == [asker]
+    assert notices(asker, answer, MORNING)
+    answer.coverage_level = "Middle"
+    assert show([author, asker, stranger], answer)[0] is asker
+
+
 def test_algorithm_prefers_interested_people():
     author, keen, cold = person(), [person(4.8) for _ in range(30)], [person(0.5) for _ in range(30)]
     shown = show([author, *keen, *cold], post(author))
@@ -99,6 +109,23 @@ def test_reading_takes_time():
     assert reader.time_budget == pytest.approx(3.0 - MECHANICS["FEED"]["read_cost"])
 
 
+def test_anxious_posts_take_longer_unless_the_reader_is_calm():
+    spec, reader, calm = MECHANICS["FEED"], person(), person(calm=1.0)
+    trend = post(person())
+    for sentiment in ("Positive", "Funny", "Angry"):
+        trend.sentiment = sentiment
+        assert reading_cost(reader, trend) == spec["read_cost"]
+    trend.sentiment = "Negative"
+    assert reading_cost(reader, trend) == pytest.approx(spec["read_cost"] + spec["worry"])
+    assert reading_cost(calm, trend) == spec["read_cost"]
+    trend = post(None)  # новость города не пролистывают
+    trend.sentiment = "Negative"
+    engine = world(reader)
+    engine.active_trends[str(trend.trend_id)] = trend
+    TrendInfluenceEvent(MORNING, trend.trend_id, only=reader.id).process(engine)
+    assert reader.time_budget == pytest.approx(3.0 - spec["read_cost"] - spec["worry"], abs=0.0051)  # время хранится до сотых
+
+
 def test_everyone_with_time_reads_the_city():
     assert share_noticed(person(0.1), post(None, "High")) == 1.0
 
@@ -118,6 +145,7 @@ def test_deceived_reader_drops_the_crook(monkeypatch):
     naive.follow(crook.id)
     engine = world(crook, naive)
     trend = post(crook, "High")
+    trend.purpose = "scam"
     engine.active_trends[str(trend.trend_id)] = trend
     event = TrendInfluenceEvent(MORNING, trend.trend_id)
     event.process(engine)

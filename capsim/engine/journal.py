@@ -7,9 +7,10 @@
 """
 
 import json
+import os
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
+from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
 
 from ..common.time_utils import convert_sim_time_to_human, get_simulation_day
 
@@ -23,6 +24,10 @@ TRACKED_ATTRIBUTES = (
     "social_status",
     "trend_receptivity",
     "time_budget",
+    # Что у человека на душе: от -1 до 1 и от 0 до 1
+    "feed_mood",
+    "inspiration",
+    "desire",
 )
 
 State = Dict[Any, tuple]
@@ -32,13 +37,27 @@ Record = Dict[str, Any]
 class Journal:
     """Пишет записи в файл JSONL (если задан путь) и передаёт их слушателю."""
 
-    def __init__(self, path: Optional[Path] = None, listener: Optional[Callable[[Record], None]] = None):
+    def __init__(self, path: Optional[Path] = None, listener: Optional[Callable[[Record], None]] = None,
+                 after: Optional[Tuple[int, int]] = None):
+        """
+        Args:
+            after: Отметка из mark(): журнал продолжается с неё, а всё записанное позже стирается
+        """
         self.listener = listener
-        self._seq = 0
+        self._seq, self._size = after or (0, 0)
         self._file = None
         if path:
             path.parent.mkdir(parents=True, exist_ok=True)
-            self._file = path.open("w", encoding="utf-8")
+            if after and path.exists():
+                os.truncate(path, min(self._size, path.stat().st_size))
+            self._file = path.open("a" if after else "w", encoding="utf-8")
+
+    def mark(self) -> Tuple[int, int]:
+        """Место в журнале: номер последней записи и размер файла."""
+        if self._file:
+            self._file.flush()
+            self._size = os.fstat(self._file.fileno()).st_size
+        return self._seq, self._size
 
     @staticmethod
     def snapshot(agents: List["Person"]) -> State:
@@ -48,7 +67,7 @@ class Journal:
         }
 
     def start(self, simulation_id: Any, end_time: float, agents: List["Person"],
-              hall: Optional[Record] = None) -> None:
+              hall: Optional[Record] = None, market: Optional[Record] = None) -> None:
         """Первая запись: исходное состояние, от которого отсчитываются изменения."""
         state = self.snapshot(agents)
         self._write({
@@ -57,6 +76,7 @@ class Journal:
             "simulation_id": str(simulation_id),
             "end_time": end_time,
             "hall": hall,
+            "market": market,
             "agents": [
                 {
                     "id": str(a.id),
@@ -74,7 +94,7 @@ class Journal:
         })
 
     def event(self, event: "BaseEvent", before: State, agents: List["Person"],
-              hall: Optional[Record] = None) -> None:
+              hall: Optional[Record] = None, market: Optional[Record] = None) -> None:
         """Записывает событие и разницу состояний, которую оно оставило."""
         after = self.snapshot(agents)
         changes = {}
@@ -93,9 +113,13 @@ class Journal:
             record["agent_id"] = str(agent_id)
         if getattr(event, "purchase_level", None):
             record["purchase_level"] = event.purchase_level
-        for name in ("item", "virtue"):
+        for name in ("item", "virtue", "price", "shop", "payer", "short", "fee"):
             if getattr(event, name, None):
                 record[name] = getattr(event, name)
+        if getattr(event, "care", None):
+            record["care"], record["helper_id"] = event.care, str(event.helper_id)
+        if getattr(event, "because", None):
+            record["because"] = str(event.because)
 
         post = getattr(event, "created_trend", None)
         if post:
@@ -109,16 +133,27 @@ class Journal:
             }
 
         if post and post.speech:
-            record["post"]["text"], record["post"]["purpose"] = post.speech, post.purpose
+            record["post"]["text"] = post.speech
+        if post and post.purpose:
+            record["post"]["purpose"] = post.purpose
+        if post and post.purpose and post.story:
+            record["post"]["story"] = post.story
+
+        if post and post.ad:
+            record["post"]["ad"] = post.ad
 
         if hall is not None:
             record["hall"] = hall
+        if market is not None:
+            record["market"] = market
 
         condition = getattr(event, "condition", None)
         if condition:
             city = condition()
             record["city"] = {"kind": city.kind, "code": city.code, "title": city.title,
                               "text": event.text, "until": round(city.until, 3), "slot": city.slot}
+            if getattr(event, "why", None):
+                record["city"]["why"] = event.why
             if getattr(event, "god", None):
                 record["city"]["god"] = event.god
         if getattr(event, "slot", None):
@@ -140,6 +175,7 @@ class Journal:
 
     def close(self) -> None:
         if self._file:
+            self.mark()
             self._file.close()
             self._file = None
 

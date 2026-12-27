@@ -4,7 +4,22 @@
     {
       "name": "capsim-live",
       "runtimeExecutable": "venv/bin/python",
-      "runtimeArgs": ["-B", "-m", "capsim.live"],
+      "runtimeArgs": [
+        "-B",
+        "-m",
+        "capsim.live"
+      ],
+      "port": 8010
+    },
+    {
+      "name": "capsim-live-haiku",
+      "runtimeExecutable": "venv/bin/python",
+      "runtimeArgs": [
+        "-B",
+        "-m",
+        "capsim.live",
+        "--claude"
+      ],
       "port": 8010
     }
   ]

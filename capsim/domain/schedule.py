@@ -48,20 +48,23 @@ def make_routine(person_id: str, profession: str, nocturnal: bool = False, numbe
     """
     spec, luck = MECHANICS["SLEEP"], random.Random(f"routine|{person_id}")
     kinds = spec["chronotypes"]
-    chronotype = luck.choices(list(kinds), weights=[k["share"] for k in kinds.values()])[0]
+    shifts = MECHANICS["WORK"]["night_shifts" if nocturnal else "shifts"].get(profession)
+    start, end = shifts[number % len(shifts)] if shifts else (24, 24)
+    # Кому на работу с утра, тот совой жить не может
+    able = {name: kind["share"] for name, kind in kinds.items() if start >= kind.get("from", 0)}
+    chronotype = luck.choices(list(able), weights=list(able.values()))[0]
     need = (spec["hours"] + luck.uniform(-0.5, 0.5)) * 60
     if nocturnal:
         chronotype, natural = "owl", spec["night_wake"] * 60 + luck.uniform(-30, 30)
     else:
+        need += (kinds[chronotype].get("hours", spec["hours"]) - spec["hours"]) * 60
         natural = (spec["wake"] + kinds[chronotype]["shift"]) * 60 + luck.uniform(-20, 20)
 
-    shifts = MECHANICS["WORK"]["night_shifts" if nocturnal else "shifts"].get(profession)
     shift = None
     bed, wake = natural - need, natural
     if shifts:
-        start, end = shifts[number % len(shifts)]
         shift = (start * 60.0, end * 60.0)
-        # Будильник не спрашивает, сова ты или жаворонок: отбой прежний, а сон короче
+        # Будильнику всё равно, кто как привык: отбой прежний, а сон короче
         wake = min(natural, shift[0] - spec["before_work"])
         if nocturnal:
             bed = max(bed, shift[1] - DAY + spec["before_work"])  # сначала доработать и дойти до дома

@@ -222,7 +222,7 @@ def test_weather_replaces_weather_and_laws_add_up():
     engine = _world_after(("weather", "sun"), ("weather", "storm"), ("law", "tax"), ("law", "quiet"))
     assert {c.code for c in engine.active_conditions()} == {"storm", "tax", "quiet"}
     assert engine.recovery_factor() < 1
-    assert {engine.choose_sentiment("SPORT") for _ in range(40)} == {"Positive"}  # тревожное запрещено
+    assert {engine.choose_sentiment("SPORT") for _ in range(40)} == {"Positive", "Funny"}  # тревожное запрещено
 
 
 def test_conditions_expire():
@@ -234,5 +234,5 @@ def test_conditions_expire():
 def test_mood_shifts_tone_only_for_its_topic():
     engine = _world_after(("law", "tax"))
     random.seed(1)
-    share = lambda topic: sum(engine.choose_sentiment(topic) == "Positive" for _ in range(600)) / 600
+    share = lambda topic: sum(engine.choose_sentiment(topic) in ("Positive", "Funny") for _ in range(600)) / 600
     assert share("ECONOMIC") < 0.25 and 0.4 < share("SPORT") < 0.6
